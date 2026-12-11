@@ -264,7 +264,7 @@ def _describe(e) -> str:
 # --- fake for tests ----------------------------------------------------------------------
 
 
-Step = LLMResponse | Exception | Callable[[dict], "LLMResponse"]
+Step = LLMResponse | BaseException | Callable[[dict], "LLMResponse"]
 
 
 class FakeLLM:
@@ -290,7 +290,7 @@ class FakeLLM:
         if not self.script:
             raise AssertionError("FakeLLM script exhausted")
         step = self.script.pop(0)
-        if isinstance(step, Exception):
+        if isinstance(step, BaseException):
             raise step
         if callable(step):
             return step(request)
