@@ -13,6 +13,21 @@ uv sync                  # creates .venv with Python 3.12 and all dependencies
 cp .env.example .env     # then add your GEMINI_API_KEY and model names
 ```
 
+## Run
+
+```bash
+uv run main.py
+```
+
+Ask about any NSE, BSE or US stock. Commands: `/help`, `/usage`, `/clear`, `/quit`.
+Each session's events are logged to `data/traces/<timestamp>.jsonl`.
+
+To check market data without an API key:
+
+```bash
+uv run python -m agent.market INFY
+```
+
 ## Development
 
 ```bash

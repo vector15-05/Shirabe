@@ -1,0 +1,122 @@
+"""Rich rendering of harness events. The harness never prints; this does."""
+
+from __future__ import annotations
+
+from rich.console import Console
+from rich.markdown import Markdown
+from rich.status import Status
+from rich.table import Table
+
+from agent import events as ev
+from agent.llm import Usage
+
+
+def short_args(args: dict, limit: int = 48) -> str:
+    """Compact call signature for a tool line, e.g. compare_returns(INFY, TCS · 1y)."""
+    parts = []
+    for v in args.values():
+        if isinstance(v, list):
+            parts.append(", ".join(str(x) for x in v))
+        elif v is not None:
+            parts.append(str(v))
+    text = " · ".join(parts)
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def fmt_tokens(n: int) -> str:
+    return f"{n / 1000:.1f}k" if n >= 1000 else str(n)
+
+
+class Renderer:
+    """Harness listener: spinner while working, a line per tool, then the answer."""
+
+    def __init__(self, console: Console | None = None) -> None:
+        self.console = console or Console()
+        self._status: Status | None = None
+
+    def __call__(self, event: ev.Event) -> None:
+        match event:
+            case ev.TurnStarted():
+                self._spin("thinking…")
+            case ev.ToolStarted(name=name, args=args):
+                self._spin(f"{name}({short_args(args)})…")
+            case ev.ToolFinished():
+                self._tool_line(event)
+                self._spin("thinking…")
+            case ev.StepCapHit(steps=steps):
+                self._stop()
+                self.console.print(f"  [yellow]step limit ({steps}) reached, forcing an answer[/]")
+                self._spin("writing answer…")
+            case ev.AnswerReady():
+                self._stop()
+                self.console.print()
+                self.console.print(Markdown(event.text))
+                self.console.print(self._footer(event), style="dim")
+                self.console.print()
+            case ev.Error(message=message):
+                self._stop()
+                self.console.print(f"[red]Error:[/] {message}")
+
+    # --- pieces -----------------------------------------------------------------------
+
+    def _spin(self, text: str) -> None:
+        if self._status is None:
+            self._status = self.console.status(f"[dim]{text}[/]", spinner="dots")
+            self._status.start()
+        else:
+            self._status.update(f"[dim]{text}[/]")
+
+    def _stop(self) -> None:
+        if self._status is not None:
+            self._status.stop()
+            self._status = None
+
+    def cancelled(self) -> None:
+        self._stop()
+        self.console.print("[yellow]Cancelled.[/] (this turn was not saved to history)")
+
+    def _tool_line(self, e: ev.ToolFinished) -> None:
+        call = f"{e.name}({short_args(e.args)})"
+        secs = f"{e.duration_ms / 1000:.1f}s"
+        if e.ok:
+            extra = " [yellow](truncated)[/]" if e.truncated else ""
+            self.console.print(f"  [green]✓[/] {call} [dim]{secs}[/]{extra}")
+        else:
+            err = str(e.result.get("error", "failed"))
+            self.console.print(f"  [red]✗[/] {call} [dim]{err}[/]")
+
+    @staticmethod
+    def _footer(e: ev.AnswerReady) -> str:
+        tokens = sum(u.total_tokens for u in e.usage.values())
+        calls = sum(u.calls for u in e.usage.values())
+        return f"{e.steps} steps · {calls} LLM calls · {fmt_tokens(tokens)} tokens"
+
+
+def usage_table(usage: dict[str, Usage]) -> Table:
+    t = Table(title="Session usage", title_justify="left")
+    for col in ("model", "calls", "input", "output", "thinking", "total"):
+        t.add_column(col, justify="left" if col == "model" else "right")
+    totals = Usage("total", calls=0)
+    for u in usage.values():
+        t.add_row(
+            u.model,
+            str(u.calls),
+            f"{u.input_tokens:,}",
+            f"{u.output_tokens:,}",
+            f"{u.thinking_tokens:,}",
+            f"{u.total_tokens:,}",
+        )
+        totals.calls += u.calls
+        totals.input_tokens += u.input_tokens
+        totals.output_tokens += u.output_tokens
+        totals.thinking_tokens += u.thinking_tokens
+    if len(usage) > 1:
+        t.add_row(
+            "[bold]total[/]",
+            str(totals.calls),
+            f"{totals.input_tokens:,}",
+            f"{totals.output_tokens:,}",
+            f"{totals.thinking_tokens:,}",
+            f"{totals.total_tokens:,}",
+        )
+    return t
