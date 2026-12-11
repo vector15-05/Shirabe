@@ -78,6 +78,22 @@ def _start_price(s: pd.Series, period: str) -> float | None:
     return float(s.asof(target))
 
 
+def window(close: pd.Series, period: str) -> pd.Series | None:
+    """The cleaned series from the start of `period` to the end, or None if too short."""
+    s = clean(close)
+    if _start_price(s, period) is None:
+        return None
+    if period == "1d":
+        return s.iloc[-2:]
+    last = s.index[-1]
+    if period == "ytd":
+        target = pd.Timestamp(year=last.year - 1, month=12, day=31)
+    else:
+        target = last - PERIODS[period]
+    start = s.index[s.index <= target][-1]
+    return s.loc[start:]
+
+
 def period_return(close: pd.Series, period: str) -> float | None:
     """% return over `period` (e.g. 12.34 for +12.34%), or None."""
     s = clean(close)

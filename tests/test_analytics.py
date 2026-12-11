@@ -190,3 +190,15 @@ def test_fx_adjusted_return_with_ffilled_rates():
     assert a.period_return(usd, "1w") is None
     full = a.period_return(usd.iloc[[0, -1]], "1d")
     assert full == 0.0
+
+
+# --- window -----------------------------------------------------------------------
+
+
+def test_window_starts_at_period_start_close():
+    s = series(range(1, 76), start="2024-01-01", freq="D")
+    w = a.window(s, "1m")
+    assert w.index[0] == pd.Timestamp("2024-02-15") and w.index[-1] == s.index[-1]
+    assert a.period_return(w, "1m") == a.period_return(s, "1m")
+    assert len(a.window(s, "1d")) == 2
+    assert a.window(s, "1y") is None
