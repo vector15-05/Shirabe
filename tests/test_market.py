@@ -371,3 +371,66 @@ def test_search_no_supported_match_and_empty_query():
     assert out["matches"] == [] and "ask the user for the symbol" in out["note"]
     with pytest.raises(MarketDataError, match="empty search"):
         m.search("  ")
+
+
+# --- USD -> INR -----------------------------------------------------------------------------
+
+
+def with_fx(rate_closes=(89.0, 90.0), **kw):
+    prices = {**EXISTING, "INR=X": frame(list(rate_closes), tz="Europe/London")}
+    return md(fetcher=FakeFetcher(prices=prices, **kw))
+
+
+def test_quote_adds_inr_equivalent_for_us_stocks_only():
+    m = with_fx()
+    q = m.quote(m.resolve("AAPL"))  # closes 100, 101, 102
+    assert q["inr_equivalent"] == {
+        "price": 9180.0,
+        "prev_close": 9090.0,
+        "change": 90.0,
+        "usd_inr": 90.0,
+        "rate_as_of": "close of 2025-12-08",
+    }
+    assert "inr_equivalent" not in m.quote(m.resolve("TCS.NS"))
+
+
+def test_indices_are_not_converted():
+    prices = {"INR=X": frame([90.0, 90.0]), "^GSPC": frame([5000.0, 5050.0])}
+    m = md(fetcher=FakeFetcher(prices=prices))
+    assert "inr_equivalent" not in m.quote(m.resolve("^GSPC"))
+
+
+def test_rate_fetched_once_per_session():
+    m = with_fx()
+    m.quote(m.resolve("AAPL"))
+    m.quote(m.resolve("INFY", market="US"))
+    assert [c[0] for c in m.fetcher.history_calls].count("INR=X") == 1
+
+
+def test_inr_unavailable_is_reported_not_raised():
+    m = md()  # no INR=X data
+    q = m.quote(m.resolve("AAPL"))
+    assert q["inr_equivalent"] == {"unavailable": "USD/INR rate unavailable"}
+    assert q["price"] == 102
+
+
+def test_fundamentals_inr_for_usd_fields():
+    info = {
+        "quoteType": "EQUITY",
+        "currency": "USD",
+        "marketCap": 1.63e12,
+        "totalRevenue": 35.28e9,
+        "fiftyTwoWeekHigh": 128.27,
+        "fiftyTwoWeekLow": float("nan"),
+    }
+    m = with_fx(infos={"AAPL": info, "INFY.NS": INFY_INFO})
+    inr = m.fundamentals(m.resolve("AAPL"))["inr_equivalent"]
+    assert inr["market_cap"] == "₹14,670,000 Cr"  # 1.63e12 * 90 / 1e7
+    assert inr["revenue_ttm"] == "₹317,520 Cr"
+    assert inr["week52_high"] == 11544.3
+    assert "week52_low" not in inr and inr["usd_inr"] == 90.0
+    # INR-traded stock reporting in USD: only revenue is converted
+    infy = m.fundamentals(m.resolve("INFY.NS"))["inr_equivalent"]
+    assert set(infy) == {"revenue_ttm", "usd_inr", "rate_as_of"}
+    tcs = with_fx(infos={"TCS.NS": {"quoteType": "EQUITY", "currency": "INR"}})
+    assert "inr_equivalent" not in tcs.fundamentals(tcs.resolve("TCS.NS"))

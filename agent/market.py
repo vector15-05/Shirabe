@@ -258,6 +258,7 @@ class MarketData:
         self._exists: dict[str, bool] = {}
         self._info: dict[str, dict] = {}
         self._closes: dict[str, pd.Series] = {}
+        self._usd_inr: tuple[float, str] | None = None
 
     # --- resolution --------------------------------------------------------------
 
@@ -356,6 +357,34 @@ class MarketData:
     def _ist(self, dt: datetime | None = None) -> str:
         return (dt or self.now()).astimezone(IST).strftime("%Y-%m-%d %H:%M IST")
 
+    # --- currency conversion ----------------------------------------------------------
+
+    def usd_inr(self) -> tuple[float, str]:
+        """Latest USD/INR rate (INR per 1 USD) and its as-of label, fetched once per session."""
+        if self._usd_inr is None:
+            df = self.fetcher.history(FX_USD_INR, period="5d", auto_adjust=False)
+            if df is None or df.empty or "Close" not in df:
+                raise MarketDataError("USD/INR rate unavailable")
+            close = analytics.clean(df["Close"])
+            if close.empty:
+                raise MarketDataError("USD/INR rate unavailable")
+            label = f"close of {close.index[-1].strftime('%Y-%m-%d')}"
+            self._usd_inr = (float(close.iloc[-1]), label)
+        return self._usd_inr
+
+    def inr_equivalent(self, usd_amounts: dict[str, float | None]) -> dict:
+        """Convert USD amounts to INR at the latest rate.
+
+        Returns {"<field>": inr_amount, ..., "usd_inr": rate, "rate_as_of": label},
+        or {"unavailable": reason} if the rate can't be fetched. None amounts are skipped.
+        """
+        try:
+            rate, as_of = self.usd_inr()
+        except MarketDataError as e:
+            return {"unavailable": str(e)}
+        out: dict = {k: round(v * rate, 2) for k, v in usd_amounts.items() if v is not None}
+        return {**out, "usd_inr": round(rate, 4), "rate_as_of": as_of}
+
     # --- outputs for tools ------------------------------------------------------------
 
     def quote(self, inst: Instrument) -> dict:
@@ -387,6 +416,11 @@ class MarketData:
         raw_last = (raw_idx.tz_localize(None) if raw_idx.tz else raw_idx).max().date()
         if raw_last > last_day:
             out["note"] = f"no close yet for {raw_last.isoformat()} in Yahoo data"
+        # index points aren't money, so only USD-priced stocks/ETFs get rupee equivalents
+        if inst.currency == "USD" and not inst.is_index:
+            out["inr_equivalent"] = self.inr_equivalent(
+                {"price": out["price"], "prev_close": out["prev_close"], "change": out["change"]}
+            )
         return out
 
     def fundamentals(self, inst: Instrument) -> dict:
@@ -425,7 +459,7 @@ class MarketData:
             "beta": num("beta") if inst.market == "US" else None,
         }
         missing = [k for k, v in fields.items() if v is None]
-        return {
+        out = {
             **inst.to_dict(),
             **fields,
             "currency": cur,
@@ -433,6 +467,27 @@ class MarketData:
             "as_of": self._ist(),
             "source": "yfinance",
         }
+        inr = self._fundamentals_inr(info, cur, fin_cur, fields)
+        if inr:
+            out["inr_equivalent"] = inr
+        return out
+
+    def _fundamentals_inr(self, info: dict, cur: str, fin_cur: str, fields: dict) -> dict:
+        """Rupee versions of the USD money fields (market cap, revenue, 52-week range)."""
+        usd: dict[str, float | None] = {}
+        if cur == "USD":
+            usd["market_cap"] = _finite(info.get("marketCap"))
+            usd["week52_high"] = fields["week52_high"]
+            usd["week52_low"] = fields["week52_low"]
+        if fin_cur == "USD":
+            usd["revenue_ttm"] = _finite(info.get("totalRevenue"))
+        if not any(v is not None for v in usd.values()):
+            return {}
+        inr = self.inr_equivalent(usd)
+        for key in ("market_cap", "revenue_ttm"):  # big amounts: show in crore like elsewhere
+            if key in inr:
+                inr[key] = money(inr[key], "INR")
+        return inr
 
     def benchmarks(self, inst: Instrument) -> list[dict]:
         """Broad index for the market plus a sector index/ETF when one fits."""
@@ -514,6 +569,10 @@ def _search_match(r: dict) -> dict | None:
         return None
     name = r.get("longname") or r.get("shortname") or symbol
     return {"symbol": symbol, "name": name, "exchange": exchange, "type": kind}
+
+
+def _finite(v) -> float | None:
+    return float(v) if isinstance(v, int | float) and pd.notna(v) else None
 
 
 def money(amount: float | int | None, currency: str) -> str | None:
