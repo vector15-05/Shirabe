@@ -60,6 +60,7 @@ def size(d: dict) -> int:
 def test_specs_are_clean_json_schema(reg):
     specs = {s["name"]: s for s in reg.specs()}
     assert set(specs) == {
+        "search_ticker",
         "get_quote",
         "get_fundamentals",
         "price_stats",
@@ -122,8 +123,12 @@ def test_invalid_arguments(reg, name, args, fragment):
 
 
 def test_market_data_error_becomes_error_dict(reg):
-    assert reg.execute("get_quote", {"ticker": "XYZQ"}) == {
-        "error": "unknown ticker XYZQ on NSE or US exchanges"
+    out = reg.execute("get_quote", {"ticker": "ANTHROPIC"})
+    assert out["error"].startswith("unknown ticker ANTHROPIC on NSE or US exchanges")
+    assert "call search_ticker" in out["error"]
+    # other data errors get no search hint
+    assert reg.execute("get_fundamentals", {"ticker": "^NSEI"}) == {
+        "error": "^NSEI is an index; fundamentals are for stocks"
     }
 
 
@@ -179,7 +184,7 @@ def test_compare_same_market(reg):
 def test_compare_cross_market_with_fx(reg):
     out = reg.execute("compare_returns", {"tickers": ["INFY.NS", "AAPL", "XYZQ"]})
     rows = {r.get("symbol", r.get("input")): r for r in out["rows"]}
-    assert "error" in rows["XYZQ"]
+    assert "call search_ticker" in rows["XYZQ"]["error"]
     infy, aapl = rows["INFY.NS"], rows["AAPL"]
     # INR weakened over the fake year, so INFY's USD return is lower than its INR return
     assert infy["return_in_usd_pct"] < infy["return_pct"]
@@ -202,3 +207,15 @@ def test_quote_fundamentals_news(reg, fetcher):
     assert f["name"] == "Tata Consultancy" and "trailing_pe" in f["missing"]
     n = reg.execute("get_news", {"ticker": "AAPL", "limit": 3})
     assert n["headlines"] == [] and "gl=US" in fetcher.urls[-1]
+
+
+def test_search_ticker_tool(fetcher):
+    fetcher.searches["anthropic"] = [
+        {"symbol": "ANT", "longname": "Anthropic, PBC", "exchange": "NMS", "quoteType": "EQUITY"}
+    ]
+    reg = build_registry(MarketData(fetcher, now=lambda: THU_9PM_IST))
+    out = reg.execute("search_ticker", {"query": "Anthropic"})
+    assert out["matches"] == [
+        {"symbol": "ANT", "name": "Anthropic, PBC", "exchange": "US", "type": "equity"}
+    ]
+    assert reg.execute("search_ticker", {"query": ""})["error"].startswith("invalid arguments")

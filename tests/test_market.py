@@ -318,3 +318,56 @@ def test_news_network_failure():
     m = md(rss=TimeoutError())
     with pytest.raises(MarketDataError, match="news feed unavailable: TimeoutError"):
         m.news(m.resolve("TCS.NS"))
+
+
+# --- search ---------------------------------------------------------------------------------
+
+HDFC_HITS = [
+    {"symbol": "HDB", "longname": "HDFC Bank Limited", "exchange": "NYQ", "quoteType": "EQUITY"},
+    {
+        "symbol": "HDFCBANK.NS",
+        "longname": "HDFC Bank Limited",
+        "exchange": "NSI",
+        "quoteType": "EQUITY",
+    },
+    {
+        "symbol": "HDFCBANK.BO",
+        "shortname": "HDFC BANK LTD.",
+        "exchange": "BSE",
+        "quoteType": "EQUITY",
+    },
+    {"symbol": "0A7I.L", "longname": "HDFC Bank ADR", "exchange": "LSE", "quoteType": "EQUITY"},
+    {"symbol": "H1DB34.SA", "longname": "HDFC Bank", "exchange": "SAO", "quoteType": "EQUITY"},
+    {
+        "symbol": "0P0001UMYJ.BO",
+        "longname": "Some fund",
+        "exchange": "BSE",
+        "quoteType": "MUTUALFUND",
+    },
+    {"symbol": "HDFC-USD", "longname": "coin", "exchange": "CCC", "quoteType": "CRYPTOCURRENCY"},
+    {"symbol": "^CNXIT", "longname": "NIFTY IT", "exchange": "NSI", "quoteType": "INDEX"},
+    {"symbol": "^XYZ", "longname": "Unsupported index", "exchange": "NSI", "quoteType": "INDEX"},
+    {"symbol": "HDB", "longname": "dup", "exchange": "NYQ", "quoteType": "EQUITY"},
+]
+
+
+def test_search_keeps_supported_listings_in_yahoo_order():
+    m = md(searches={"hdfc bank": HDFC_HITS})
+    out = m.search("  HDFC Bank ")
+    assert out["query"] == "HDFC Bank" and "note" not in out
+    assert [(x["symbol"], x["exchange"], x["type"]) for x in out["matches"]] == [
+        ("HDB", "US", "equity"),
+        ("HDFCBANK.NS", "NSE", "equity"),
+        ("HDFCBANK.BO", "BSE", "equity"),
+        ("^CNXIT", "INDEX", "index"),
+    ]
+    assert out["matches"][2]["name"] == "HDFC BANK LTD."  # falls back to shortname
+    assert len(m.search("hdfc bank", limit=2)["matches"]) == 2
+
+
+def test_search_no_supported_match_and_empty_query():
+    m = md(searches={"xyzqq": [HDFC_HITS[3], HDFC_HITS[6]]})
+    out = m.search("xyzqq")
+    assert out["matches"] == [] and "ask the user for the symbol" in out["note"]
+    with pytest.raises(MarketDataError, match="empty search"):
+        m.search("  ")

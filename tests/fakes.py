@@ -17,8 +17,9 @@ def frame(closes, start="2025-12-05", tz="Asia/Kolkata", volume=None) -> pd.Data
 
 
 class FakeFetcher:
-    def __init__(self, prices=None, infos=None, rss=b"<rss/>"):
+    def __init__(self, prices=None, infos=None, rss=b"<rss/>", searches=None):
         self.prices = prices or {}
+        self.searches = searches or {}
         self.infos = infos or {}
         self.rss = rss
         self.history_calls: list[tuple] = []
@@ -36,3 +37,6 @@ class FakeFetcher:
         if isinstance(self.rss, Exception):
             raise self.rss
         return self.rss
+
+    def search(self, query, max_results):
+        return self.searches.get(query.lower(), [])[:max_results]

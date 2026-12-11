@@ -148,6 +148,8 @@ class Fetcher(Protocol):
 
     def http_get(self, url: str, timeout: float) -> bytes: ...
 
+    def search(self, query: str, max_results: int) -> list[dict]: ...
+
 
 class YFinanceFetcher:
     """Live data from yfinance (no API key) and plain HTTP for RSS."""
@@ -174,6 +176,15 @@ class YFinanceFetcher:
             if "404" in str(e) or "Not Found" in str(e):
                 return {}
             raise MarketDataError(_yf_error(symbol, e)) from e
+
+    def search(self, query, max_results):
+        try:
+            found = self._yf.Search(
+                query, max_results=max_results, news_count=0, enable_fuzzy_query=True
+            )
+            return list(found.quotes or [])
+        except Exception as e:
+            raise MarketDataError(_yf_error(query, e)) from e
 
     def http_get(self, url, timeout):
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (compatible)"})
@@ -439,6 +450,23 @@ class MarketData:
             b["name"] = BENCHMARK_NAMES.get(b["symbol"], b["symbol"])
         return out
 
+    def search(self, query: str, limit: int = 5) -> dict:
+        """Company/index name -> supported listings (NSE, BSE, US; stocks, ETFs, indices)."""
+        q = query.strip()
+        if not q:
+            raise MarketDataError("empty search query")
+        raw = self.fetcher.search(q, max_results=max(10, limit * 2))
+        matches, seen = [], set()
+        for r in raw:
+            m = _search_match(r)
+            if m and m["symbol"] not in seen:
+                seen.add(m["symbol"])
+                matches.append(m)
+        out = {"query": q, "matches": matches[:limit], "source": "yfinance-search"}
+        if not matches:
+            out["note"] = "no NSE, BSE or US listing found; ask the user for the symbol"
+        return out
+
     def news(self, inst: Instrument, limit: int = 5) -> dict:
         query = _news_query(self.name(inst), inst)
         hl, gl = ("en-IN", "IN") if inst.market == "IN" else ("en-US", "US")
@@ -460,6 +488,32 @@ class MarketData:
 
 
 # --- helpers ----------------------------------------------------------------------------
+
+# Yahoo exchange codes for US venues (NASDAQ tiers, NYSE, NYSE American/Arca, Cboe BZX)
+US_EXCHANGES = {"NMS", "NGM", "NCM", "NAS", "NYQ", "ASE", "PCX", "BTS"}
+SEARCH_TYPES = {"EQUITY": "equity", "ETF": "etf", "INDEX": "index"}
+
+
+def _search_match(r: dict) -> dict | None:
+    """One Yahoo search hit -> a supported match, or None to drop it."""
+    symbol = str(r.get("symbol") or "").upper()
+    kind = SEARCH_TYPES.get(str(r.get("quoteType") or "").upper())
+    if not symbol or kind is None:
+        return None
+    if kind == "index":
+        if symbol not in INDICES:
+            return None
+        exchange = "INDEX"
+    elif symbol.endswith(".NS"):
+        exchange = "NSE"
+    elif symbol.endswith(".BO"):
+        exchange = "BSE"
+    elif r.get("exchange") in US_EXCHANGES and "." not in symbol:
+        exchange = "US"
+    else:
+        return None
+    name = r.get("longname") or r.get("shortname") or symbol
+    return {"symbol": symbol, "name": name, "exchange": exchange, "type": kind}
 
 
 def money(amount: float | int | None, currency: str) -> str | None:

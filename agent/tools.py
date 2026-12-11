@@ -72,10 +72,19 @@ class Registry:
         try:
             return tool.handler(parsed)
         except MarketDataError as e:
-            return {"error": str(e)}
+            return {"error": error_text(e)}
         except Exception as e:  # a bug in our code: report it, don't crash the loop
             log.exception("tool %s failed", name)
             return {"error": f"internal error in {name}: {type(e).__name__}"}
+
+
+SEARCH_HINT = " (if that is a company name, call search_ticker to find the symbol)"
+
+
+def error_text(e: MarketDataError) -> str:
+    """Error message for the model, nudging it to search when a name was used as a ticker."""
+    msg = str(e)
+    return msg + SEARCH_HINT if msg.startswith("unknown ticker") else msg
 
 
 # --- JSON Schema cleanup ----------------------------------------------------------------
@@ -122,6 +131,11 @@ class CompareArgs(BaseModel):
     tickers: list[str] = Field(min_length=2, max_length=5, description="2-5 symbols")
     period: Period = Field(default="1y", description="Return period")
     market: Market | None = Field(default=None, description=MARKET_DESC)
+
+
+class SearchArgs(BaseModel):
+    query: str = Field(min_length=1, max_length=60, description="Company or index name")
+    limit: int = Field(default=5, ge=1, le=8, description="Max matches")
 
 
 class NewsArgs(TickerArgs):
@@ -196,7 +210,7 @@ def build_registry(md: MarketData) -> Registry:
             try:
                 inst = md.resolve(raw, a.market)
             except MarketDataError as e:
-                rows.append({"input": raw, "error": str(e)})
+                rows.append({"input": raw, "error": error_text(e)})
                 continue
             if inst.symbol in seen:
                 continue
@@ -257,9 +271,21 @@ def build_registry(md: MarketData) -> Registry:
             )
         return out
 
+    def search_ticker(a: SearchArgs) -> dict:
+        return md.search(a.query, limit=a.limit)
+
     def get_news(a: NewsArgs) -> dict:
         return md.news(md.resolve(a.ticker, a.market), limit=a.limit)
 
+    reg.register(
+        Tool(
+            "search_ticker",
+            "Find stock/ETF/index symbols on NSE, BSE and US exchanges by company or index "
+            "name. Use it whenever the user gives a name instead of a symbol.",
+            SearchArgs,
+            search_ticker,
+        )
+    )
     reg.register(
         Tool(
             "get_quote",
