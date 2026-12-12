@@ -30,6 +30,18 @@ To check market data without an API key:
 uv run python -m agent.market INFY
 ```
 
+## Evals
+
+```bash
+uv run python -m evals.run              # all cases, real Gemini calls, frozen market data
+uv run python -m evals.run --tag memory # a subset
+uv run python -m evals.record           # re-record the market snapshot (no API key)
+```
+
+Cases live in `evals/cases.yaml`. Each run is checked in code (tools called, symbols
+resolved, no unwanted memory writes, every number in the answer traceable to a tool
+result) and saved to `evals/results/`.
+
 ## Development
 
 ```bash

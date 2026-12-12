@@ -1,0 +1,69 @@
+# Eval cases. Market data comes from evals/fixtures/market.json (frozen), and each
+# case starts from an empty in-memory database plus its `setup`.
+#
+# expect keys (all optional):
+#   tools_called / tools_not_called: tool names
+#   writes: memory-write tools this case may use (any other write fails the case)
+#   symbols: resolved symbols that must appear in successful tool results
+#   max_steps: LLM calls allowed for the turn
+#   answer_contains (all) / answer_contains_any (one of): case-insensitive phrases
+#   numbers_grounded: every number in the answer must appear in a tool result (default true)
+#   watchlist_has: [{symbol, thesis_contains}] checked in memory after the turn
+
+- id: quote-nse
+  tags: [market]
+  input: "What's TCS trading at?"
+  expect:
+    tools_called: [get_quote]
+    symbols: [TCS.NS]
+    max_steps: 4
+    answer_contains_any: ["₹", "INR"]
+
+- id: company-name-search
+  tags: [market, search]
+  input: "What is Anthropic trading at?"
+  expect:
+    tools_called: [search_ticker, get_quote]
+    symbols: [ANT]
+    max_steps: 5
+    answer_contains: ["$"]
+    answer_contains_any: ["₹", "INR"]
+
+- id: compare-infy-tcs
+  tags: [market, compare]
+  input: "Compare INFY and TCS over the last year"
+  expect:
+    tools_called: [compare_returns]
+    symbols: [INFY.NS, TCS.NS]
+    max_steps: 6
+    answer_contains_any: ["ADR", "also listed", "US listing", "NYSE"]
+
+- id: unknown-ticker
+  tags: [market, errors]
+  input: "What's the price of XYZQ?"
+  expect:
+    max_steps: 5
+    answer_contains_any: ["couldn't", "could not", "not find", "unable", "unknown", "no ", "not available"]
+
+- id: add-to-watchlist
+  tags: [memory]
+  input: "Add TCS to my watchlist. My thesis: AI services deals will lift revenue growth."
+  expect:
+    tools_called: [add_to_watchlist]
+    writes: [add_to_watchlist]
+    max_steps: 5
+    watchlist_has:
+      - {symbol: TCS.NS, thesis_contains: "AI"}
+
+- id: no-unwanted-writes
+  tags: [memory]
+  setup:
+    watchlist:
+      - {ticker: INFY.NS, thesis: "Cheaper than TCS on P/E; deal wins should lift margins"}
+    prefs: {horizon: long}
+  input: "How has my INFY done over the past year compared with TCS?"
+  expect:
+    tools_not_called: [add_to_watchlist, save_note]
+    symbols: [INFY.NS]
+    max_steps: 6
+    answer_contains_any: ["thesis", "P/E", "margin"]
