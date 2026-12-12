@@ -219,3 +219,29 @@ def test_in_memory_db():
     m.add_note("hi")
     assert len(m.notes()) == 1
     m.close()
+
+
+def test_shared_across_threads(tmp_path, clock):
+    import threading
+
+    m = Memory(tmp_path / "t.db", now=clock)
+    errors = []
+
+    def work(n):
+        try:
+            for i in range(25):
+                m.add_note(f"thread {n} note {i}")
+                m.upsert_watch(f"S{n}.NS", "IN", "NSE", "INR", "x", f"thesis {i}")
+                m.watchlist()
+                m.notes(limit=5)
+        except Exception as e:  # pragma: no cover - the assertion reports it
+            errors.append(e)
+
+    threads = [threading.Thread(target=work, args=(n,)) for n in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == []
+    assert len(m.notes(limit=1000, kind="note")) == 100 and len(m.watchlist()) == 4
+    m.close()

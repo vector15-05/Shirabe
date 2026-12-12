@@ -1,29 +1,24 @@
-"""Shirabe: stock watchlist research agent (CLI). Run with `uv run main.py`."""
+"""Shirabe: stock watchlist research agent.
+
+uv run main.py          # chat-style CLI
+uv run main.py --tui    # full-screen terminal UI
+"""
 
 from __future__ import annotations
 
+import argparse
 import logging
 import sys
-from datetime import datetime
 
+from agent.app import build_app
 from agent.config import ConfigError, load_settings
-from agent.context import Budgets, ContextBuilder, load_prompt
-from agent.harness import Agent
-from agent.llm import GeminiClient
-from agent.market import IST, MarketData
-from agent.memory import Memory
-from agent.memory_tools import register_memory_tools
-from agent.planner import Planner
-from agent.rag import NotesIndex
-from agent.skills import SkillLibrary, register_skill_tool
-from agent.tools import build_registry
-from agent.trace import TraceWriter
-from agent.usage import MeteredClient
-from ui.cli import run_cli
-from ui.render import Renderer
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Shirabe stock research agent")
+    parser.add_argument("--tui", action="store_true", help="full-screen terminal UI")
+    args = parser.parse_args(argv)
+
     try:
         settings = load_settings()
         settings.require_llm()
@@ -37,72 +32,34 @@ def main() -> int:
         level=logging.WARNING,
         format="%(asctime)s %(name)s %(levelname)s %(message)s",
     )
+    app = build_app(settings)
 
-    memory = Memory(settings.db_path)
-    memory.cache_purge_expired()
-    # a saved preference overrides DEFAULT_MARKET from .env
-    default_market = memory.prefs().get("default_market", settings.default_market)
-    market = MarketData(default_market=default_market, cache=memory)
-    llm = MeteredClient(GeminiClient(settings.gemini_api_key, max_rpm=settings.llm_max_rpm), memory)
-    index = (
-        NotesIndex(memory, llm, settings.model_embed, settings.embed_dim)
-        if settings.rag_enabled
-        else None
-    )
-    registry = build_registry(market)
-    register_memory_tools(registry, market, memory, index)
-    skills = SkillLibrary() if settings.skills_enabled else None
-    if skills:
-        register_skill_tool(registry, skills)
-    rules = load_prompt("rules.md")
-    planner = (
-        Planner(
-            llm,
-            settings.model_cheap,
-            load_prompt("planner.md"),
-            tool_names=registry.names(),
-            skill_index=skills.descriptions() if skills else {},
-            watchlist_symbols=lambda: [e["symbol"] for e in memory.watchlist()],
-        )
-        if settings.planner_enabled
-        else None
-    )
+    if args.tui:
+        from ui.tui import ShirabeTUI
+
+        ShirabeTUI(app).run()
+        return 0
+
+    from ui.cli import run_cli
+    from ui.render import Renderer
+
     renderer = Renderer()
-    trace = TraceWriter(settings.traces_dir)
-    agent = Agent(
-        llm=llm,
-        registry=registry,
-        model=settings.model_main,
-        system_prompt=ContextBuilder(
-            rules,
-            now=lambda: datetime.now(IST),
-            default_market=lambda: market.default_market,
-            prefs=memory.prefs,
-            watchlist=memory.watchlist,
-            skills=skills.descriptions if skills else None,
-            budgets=Budgets(total=settings.system_prompt_max_chars),
-        ),
-        max_steps=settings.max_steps,
-        tool_result_max_chars=settings.tool_result_max_chars,
-        history_turns=settings.history_turns,
-        listeners=[trace, renderer],
-        planner=planner,
-    )
+    app.agent.listeners.append(renderer)
     banner = (
-        f"[bold]Shirabe[/] · default market {market.default_market} · "
+        f"[bold]Shirabe[/] · default market {app.market.default_market} · "
         f"{settings.model_main} · /help for commands\n"
         "[dim]Analysis only, not financial advice.[/]"
     )
     run_cli(
-        agent,
+        app.agent,
         renderer,
         settings.data_dir / "cli_history",
         banner,
-        memory,
-        index,
-        usage_today=llm.today,
+        app.memory,
+        app.index,
+        usage_today=app.usage_today,
         limits=settings.daily_limits,
-        trace_path=trace.path,
+        trace_path=app.trace.path,
     )
     return 0
 

@@ -32,10 +32,13 @@ Requires [uv](https://docs.astral.sh/uv/) and a Google AI Studio API key. Market
 ```bash
 uv sync
 cp .env.example .env   # add GEMINI_API_KEY and model names
-uv run main.py
+uv run main.py          # chat-style CLI
+uv run main.py --tui    # full-screen terminal UI (Textual)
 ```
 
-In the CLI, type a question, or use one of these commands:
+The TUI adds a watchlist sidebar with live prices and keyboard shortcuts: Ctrl+R refreshes prices, Ctrl+L clears the chat, Ctrl+B toggles the sidebar and Ctrl+Q quits.
+
+In either interface, type a question, or use one of these commands:
 
 | Command | Does |
 |---|---|

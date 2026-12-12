@@ -12,6 +12,7 @@ dependencies = [
     "python-dotenv>=1.2.4",
     "pyyaml>=6.0.4",
     "rich>=15.0.0",
+    "textual>=8.2.8",
     "yfinance>=1.8.0",
 ]
 

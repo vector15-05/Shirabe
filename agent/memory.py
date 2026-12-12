@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import threading
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -126,6 +127,57 @@ PREFERENCES: dict[str, Callable[[str], str]] = {
 # --- store --------------------------------------------------------------------------------
 
 
+class _Result:
+    """A fully-read query result, so no cursor outlives the lock."""
+
+    def __init__(self, cursor: sqlite3.Cursor) -> None:
+        self.rows = cursor.fetchall() if cursor.description else []
+        self.lastrowid = cursor.lastrowid
+        self.rowcount = cursor.rowcount
+
+    def fetchone(self):
+        return self.rows[0] if self.rows else None
+
+    def fetchall(self):
+        return self.rows
+
+    def __iter__(self):
+        return iter(self.rows)
+
+
+class LockedConnection:
+    """One SQLite connection shared safely across threads (the TUI runs the agent and
+    price refreshes in worker threads). Every statement and every `with conn:`
+    transaction holds a re-entrant lock."""
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self._conn = conn
+        self._lock = threading.RLock()
+
+    def execute(self, sql: str, params=()) -> _Result:
+        with self._lock:
+            return _Result(self._conn.execute(sql, params))
+
+    def executescript(self, sql: str) -> None:
+        with self._lock:
+            self._conn.executescript(sql)
+
+    def __enter__(self) -> LockedConnection:
+        self._lock.acquire()
+        self._conn.__enter__()
+        return self
+
+    def __exit__(self, *exc) -> None:
+        try:
+            self._conn.__exit__(*exc)
+        finally:
+            self._lock.release()
+
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()
+
+
 def _utc(dt: datetime) -> str:
     return dt.astimezone(UTC).isoformat(timespec="seconds")
 
@@ -134,8 +186,9 @@ class Memory:
     def __init__(self, db_path: Path | str, now: Callable[[], datetime] | None = None) -> None:
         if str(db_path) != ":memory:":
             Path(db_path).parent.mkdir(parents=True, exist_ok=True)
-        self.conn = sqlite3.connect(db_path)
-        self.conn.row_factory = sqlite3.Row
+        raw = sqlite3.connect(db_path, check_same_thread=False)
+        raw.row_factory = sqlite3.Row
+        self.conn = LockedConnection(raw)
         self.now = now or (lambda: datetime.now(UTC))
         self._migrate()
 
