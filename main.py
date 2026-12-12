@@ -7,7 +7,7 @@ import sys
 from datetime import datetime
 
 from agent.config import ConfigError, load_settings
-from agent.context import build_system_prompt, load_prompt
+from agent.context import Budgets, ContextBuilder, load_prompt
 from agent.harness import Agent
 from agent.llm import GeminiClient
 from agent.market import IST, MarketData
@@ -60,7 +60,7 @@ def main() -> int:
             settings.model_cheap,
             load_prompt("planner.md"),
             tool_names=registry.names(),
-            skill_index={s.name: s.description for s in skills.skills.values()} if skills else {},
+            skill_index=skills.descriptions() if skills else {},
             watchlist_symbols=lambda: [e["symbol"] for e in memory.watchlist()],
         )
         if settings.planner_enabled
@@ -72,13 +72,14 @@ def main() -> int:
         llm=llm,
         registry=registry,
         model=settings.model_main,
-        system_prompt=lambda: build_system_prompt(
+        system_prompt=ContextBuilder(
             rules,
-            datetime.now(IST),
-            market.default_market,
-            prefs=memory.prefs(),
-            watchlist=memory.watchlist(),
-            skills_index=skills.index_text() if skills else None,
+            now=lambda: datetime.now(IST),
+            default_market=lambda: market.default_market,
+            prefs=memory.prefs,
+            watchlist=memory.watchlist,
+            skills=skills.descriptions if skills else None,
+            budgets=Budgets(total=settings.system_prompt_max_chars),
         ),
         max_steps=settings.max_steps,
         tool_result_max_chars=settings.tool_result_max_chars,

@@ -37,6 +37,7 @@ class Settings:
     fred_api_key: str | None
     data_dir: Path
     llm_max_rpm: int | None = None
+    system_prompt_max_chars: int = 7000
 
     @property
     def db_path(self) -> Path:
@@ -121,4 +122,5 @@ def load_settings(env_file: Path | str | None = None, use_os_env: bool = True) -
         fred_api_key=(env.get("FRED_API_KEY") or "").strip() or None,
         data_dir=data_dir,
         llm_max_rpm=_int(env, "LLM_MAX_RPM", 0, minimum=0) or None,
+        system_prompt_max_chars=_int(env, "SYSTEM_PROMPT_MAX_CHARS", 7000, minimum=2000),
     )

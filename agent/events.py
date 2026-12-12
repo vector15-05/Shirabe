@@ -12,8 +12,15 @@ from agent.llm import Usage
 @dataclass
 class TurnStarted:
     user_text: str
-    system_prompt_chars: int
     history_messages: int
+
+
+@dataclass
+class PromptBuilt:
+    """The system prompt for this turn: total size and each part's size/trim level."""
+
+    chars: int
+    parts: list[dict] = field(default_factory=list)  # PartReport fields per part
 
 
 @dataclass
@@ -71,6 +78,7 @@ class Error:
 Event = (
     TurnStarted
     | PlanCreated
+    | PromptBuilt
     | LLMCalled
     | ToolStarted
     | ToolFinished

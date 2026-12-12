@@ -25,15 +25,17 @@ def test_trace_records_turn_events_as_jsonl(tmp_path):
     records = read_trace(writer.path)
     assert [r["event"] for r in records] == [
         "TurnStarted",
+        "PromptBuilt",
         "LLMCalled",
         "ToolStarted",
         "ToolFinished",
         "LLMCalled",
         "AnswerReady",
     ]
-    finished = records[3]
+    finished = records[4]
     assert finished["result"] == {"price": 101.5, "currency": "INR"} and finished["ok"]
-    assert records[1]["usage"]["input_tokens"] == 10
+    assert records[2]["usage"]["input_tokens"] == 10
+    assert records[1]["chars"] == len("SECRET SYSTEM PROMPT")
     assert records[-1]["text"] == "₹101.5"
     text = writer.path.read_text(encoding="utf-8")
     assert "SECRET SYSTEM PROMPT" not in text and "₹" in text

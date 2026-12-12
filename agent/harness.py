@@ -16,7 +16,9 @@ import json
 import logging
 import time
 from collections.abc import Callable
+from dataclasses import asdict
 
+from agent.context import BuiltPrompt, ContextBuilder
 from agent.events import (
     AnswerReady,
     Error,
@@ -24,6 +26,7 @@ from agent.events import (
     Listener,
     LLMCalled,
     PlanCreated,
+    PromptBuilt,
     StepCapHit,
     ToolFinished,
     ToolStarted,
@@ -68,7 +71,7 @@ class Agent:
         llm: LLMClient,
         registry: Registry,
         model: str,
-        system_prompt: Callable[[], str],
+        system_prompt: Callable[[], str] | ContextBuilder,
         max_steps: int = 8,
         tool_result_max_chars: int = 4000,
         history_turns: int = 6,
@@ -87,6 +90,7 @@ class Agent:
         self.session_usage: dict[str, Usage] = {}
         self.planner = planner
         self.last_plan: Plan | None = None
+        self.last_prompt: BuiltPrompt | None = None
 
     # --- events ----------------------------------------------------------------------
 
@@ -101,12 +105,15 @@ class Agent:
 
     def run_turn(self, user_text: str) -> str | None:
         """Run one user turn. Returns the answer, or None if the LLM call failed."""
-        system = self.system_prompt()
         tools = self.registry.specs()
         messages = [*self.history, Message("user", text=user_text)]
         turn_usage: dict[str, Usage] = {}
-        self.emit(TurnStarted(user_text, len(system), len(self.history)))
-        system = self._with_plan(system, user_text, turn_usage)
+        self.emit(TurnStarted(user_text, len(self.history)))
+        plan = self._plan(user_text, turn_usage)
+        built = self._build_prompt(plan)
+        self.last_prompt = built
+        self.emit(PromptBuilt(built.chars, [asdict(p) for p in built.parts]))
+        system = built.text
 
         try:
             answer, steps = self._loop(system, tools, messages, turn_usage)
@@ -121,11 +128,11 @@ class Agent:
         self.emit(AnswerReady(answer, steps, turn_usage))
         return answer
 
-    def _with_plan(self, system: str, user_text: str, turn_usage: dict[str, Usage]) -> str:
-        """Run the planner (if any) and append its plan to the system prompt."""
+    def _plan(self, user_text: str, turn_usage: dict[str, Usage]) -> Plan | None:
+        """Run the planner (if any). Returns a non-empty plan or None."""
         self.last_plan = None
         if self.planner is None:
-            return system
+            return None
         result = self.planner(user_text, self.history)
         if result.usage is not None:
             add_usage(turn_usage, result.usage)
@@ -133,9 +140,18 @@ class Agent:
         plan = result.plan
         self.emit(PlanCreated(plan.model_dump() if plan else None, result.error, result.usage))
         if plan is None or not (plan.steps or plan.skill):
-            return system
+            return None
         self.last_plan = plan
-        return f"{system}\n\n{format_plan(plan)}"
+        return plan
+
+    def _build_prompt(self, plan: Plan | None) -> BuiltPrompt:
+        """Budgeted build via ContextBuilder; a plain callable gets the plan appended."""
+        if isinstance(self.system_prompt, ContextBuilder):
+            return self.system_prompt.build(plan)
+        text = self.system_prompt()
+        if plan is not None:
+            text = f"{text}\n\n{format_plan(plan)}"
+        return BuiltPrompt(text)
 
     def _call(self, step, system, tools, messages, tool_mode, turn_usage):
         resp = self.llm.generate(self.model, system, messages, tools, tool_mode=tool_mode)

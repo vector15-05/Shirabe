@@ -71,6 +71,9 @@ class SkillLibrary:
     def names(self) -> list[str]:
         return list(self.skills)
 
+    def descriptions(self) -> dict[str, str]:
+        return {s.name: s.description for s in self.skills.values()}
+
     def index_text(self) -> str:
         """The system-prompt section: one line per skill."""
         if not self.skills:

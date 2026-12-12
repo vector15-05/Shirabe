@@ -22,7 +22,7 @@ from pathlib import Path
 
 import yaml
 
-from agent.context import build_system_prompt, load_prompt
+from agent.context import ContextBuilder, load_prompt
 from agent.harness import Agent
 from agent.llm import LLMClient
 from agent.market import IST, MarketData
@@ -126,7 +126,7 @@ def run_case(
             planner_model,
             load_prompt("planner.md"),
             tool_names=reg.names(),
-            skill_index={s.name: s.description for s in skills.skills.values()} if skills else {},
+            skill_index=skills.descriptions() if skills else {},
             watchlist_symbols=lambda: [e["symbol"] for e in memory.watchlist()],
         )
     events: list = []
@@ -134,13 +134,13 @@ def run_case(
         llm,
         reg,
         model=model,
-        system_prompt=lambda: build_system_prompt(
+        system_prompt=ContextBuilder(
             rules,
-            frozen,
-            md.default_market,
-            memory.prefs(),
-            memory.watchlist(),
-            skills.index_text() if skills else None,
+            now=now,
+            default_market=lambda: md.default_market,
+            prefs=memory.prefs,
+            watchlist=memory.watchlist,
+            skills=skills.descriptions if skills else None,
         ),
         max_steps=max_steps,
         listeners=[events.append],

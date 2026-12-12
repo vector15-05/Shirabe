@@ -49,7 +49,8 @@ def test_direct_answer():
     assert {t["name"] for t in fake.requests[0]["tools"]} == {"echo", "boom", "big"}
     done = of(events, ev.AnswerReady)[0]
     assert done.steps == 1 and done.text == "Hello"
-    assert isinstance(events[0], ev.TurnStarted) and events[0].system_prompt_chars == 6
+    assert isinstance(events[0], ev.TurnStarted)
+    assert of(events, ev.PromptBuilt)[0].chars == 6
 
 
 def test_tool_call_then_answer_sends_result_back():
