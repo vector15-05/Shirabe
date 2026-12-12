@@ -17,7 +17,11 @@ import numpy as np
 from agent.llm import LLMClient
 from agent.memory import Memory
 
-DEFAULT_MIN_SCORE = 0.5  # cosine similarity; tune with evals/retrieval
+# Cosine-similarity cutoff, tuned with evals/retrieval for gemini-embedding-001 @ 768
+# (2026-12-12): keeps every relevant top-3 hit (lowest 0.64), cuts irrelevant results
+# from 34/34 to 9/34, and returns nothing for queries with no matching note (best 0.57).
+# Embedding scores sit in a narrow band, so retune if MODEL_EMBED or EMBED_DIM changes.
+DEFAULT_MIN_SCORE = 0.62
 
 
 @dataclass
