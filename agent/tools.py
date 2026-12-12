@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from agent import analytics
 from agent.market import FX_USD_INR, Instrument, MarketData, MarketDataError
+from agent.memory import MemoryInputError
 
 log = logging.getLogger("shirabe.tools")
 
@@ -73,6 +74,8 @@ class Registry:
             return tool.handler(parsed)
         except MarketDataError as e:
             return {"error": error_text(e)}
+        except MemoryInputError as e:
+            return {"error": str(e)}
         except Exception as e:  # a bug in our code: report it, don't crash the loop
             log.exception("tool %s failed", name)
             return {"error": f"internal error in {name}: {type(e).__name__}"}

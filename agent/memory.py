@@ -202,7 +202,7 @@ class Memory:
         return dict(row) if row else None
 
     def watchlist(self) -> list[dict]:
-        rows = self.conn.execute("SELECT * FROM watchlist ORDER BY added_at, symbol")
+        rows = self.conn.execute("SELECT * FROM watchlist ORDER BY added_at, rowid")
         return [dict(r) for r in rows]
 
     # --- preferences -----------------------------------------------------------------------
