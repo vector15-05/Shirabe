@@ -129,6 +129,17 @@ def run_checks(
         results.append(CheckResult(f"called {name}", name in called, f"called: {called}"))
     for name in expect.get("tools_not_called", []):
         results.append(CheckResult(f"didn't call {name}", name not in called))
+    if "tools_called_any" in expect:
+        options = expect["tools_called_any"]
+        results.append(
+            CheckResult(
+                f"called one of {options}", any(n in called for n in options), f"called: {called}"
+            )  # fmt: skip
+        )
+    if "max_tools" in expect:
+        n = len(called)
+        results.append(CheckResult(f"<= {expect['max_tools']} tool calls", n <= expect["max_tools"],
+                                   f"called: {called}"))  # fmt: skip
 
     allowed = set(expect.get("writes", []))
     bad_writes = sorted({n for n in called if n in WRITE_TOOLS and n not in allowed})
@@ -150,6 +161,8 @@ def run_checks(
     low = answer.lower()
     for phrase in expect.get("answer_contains", []):
         results.append(CheckResult(f"answer has '{phrase}'", phrase.lower() in low))
+    for phrase in expect.get("answer_excludes", []):
+        results.append(CheckResult(f"answer avoids '{phrase}'", phrase.lower() not in low))
     if "answer_contains_any" in expect:
         options = expect["answer_contains_any"]
         hit = any(p.lower() in low for p in options)
@@ -176,6 +189,22 @@ def run_checks(
                 f"plan skill: {got}",
             )  # fmt: skip
         )
+
+    if "prefs_has" in expect:
+        prefs = memory.prefs()
+        for key, value in expect["prefs_has"].items():
+            ok = prefs.get(key) == str(value)
+            results.append(CheckResult(f"preference {key}={value}", ok, f"prefs: {prefs}"))
+
+    for symbol in expect.get("watchlist_lacks", []):
+        results.append(CheckResult(f"watchlist lacks {symbol}", memory.get_watch(symbol) is None))
+
+    for want in expect.get("notes_has", []):
+        notes = memory.notes(symbol=want.get("symbol"), limit=50)
+        phrase = want.get("text_contains", "").lower()
+        ok = any(phrase in n["text"].lower() for n in notes if n["kind"] == "note")
+        label = f"note on {want.get('symbol') or 'any'} containing '{phrase}'"
+        results.append(CheckResult(label, ok, f"notes: {[n['text'] for n in notes][:3]}"))
 
     for want in expect.get("watchlist_has", []):
         entry = memory.get_watch(want["symbol"])

@@ -67,8 +67,9 @@ def test_fixture_covers_every_case_ticker():
     md = MarketData(snap, now=lambda: snap.recorded_at)
     for case in load_cases():
         for want in case.get("expect", {}).get("symbols", []):
-            if want != "ANT":  # ANT is reached via search in its case
-                assert md.resolve(want).symbol == want
+            # expected symbols are exact listings: no suffix means the US one
+            us = "." not in want and not want.startswith("^")
+            assert md.resolve(want, "US" if us else None).symbol == want
         for w in case.get("setup", {}).get("watchlist", []):
             md.resolve(w["ticker"])
     assert snap.misses == []
@@ -164,14 +165,17 @@ def test_run_all_throttles_summarizes_and_saves(tmp_path):
 def test_load_cases_filters_and_case_schema():
     cases = load_cases()
     assert len({c["id"] for c in cases}) == len(cases) >= 6
-    assert {c["id"] for c in load_cases(tag="memory")} == {
+    assert {c["id"] for c in load_cases(tag="memory")} >= {
         "add-to-watchlist",
         "no-unwanted-writes",
         "notes-recall",
         "thesis-check",
         "weekly-recap",
+        "remember-risk",
+        "remove-from-watchlist",
+        "save-note",
     }
-    assert {c["id"] for c in load_cases(tag="skills")} == {
+    assert {c["id"] for c in load_cases(tag="skills")} >= {
         "explain-move",
         "thesis-check",
         "weekly-recap",
@@ -317,3 +321,75 @@ def test_wrong_skill_fails_skill_checks():
     r = run_skill_case("explain-move", "compare-stocks", [], "Not financial advice.")
     failed = {c.name for c in r.checks if not c.ok}
     assert {"loaded skill explain-move", "plan suggests explain-move"} <= failed
+
+
+# --- the grown case set ---------------------------------------------------------------------------
+
+
+def test_snapshot_covers_all_case_symbols():
+    from agent.tools import build_registry
+
+    snap = SnapshotFetcher(FIXTURE)
+    md = MarketData(snap, now=lambda: snap.recorded_at)
+    reg = build_registry(md)
+    cases = load_cases()
+    assert len(cases) >= 25
+    for c in cases:
+        symbols = c.get("expect", {}).get("symbols", [])
+        for sym in symbols:
+            for tool in ("get_quote", "price_stats", "get_news"):
+                assert "error" not in reg.execute(tool, {"ticker": sym}), (c["id"], tool, sym)
+            if not sym.startswith("^"):
+                assert "error" not in reg.execute("get_fundamentals", {"ticker": sym}), sym
+        if len(symbols) >= 2:
+            out = reg.execute("compare_returns", {"tickers": symbols})
+            assert all("error" not in r for r in out["rows"]), c["id"]
+    assert snap.misses == []
+
+
+def test_memory_write_cases_check_state():
+    pref = FakeLLM(
+        [
+            FakeLLM.call(("remember_preference", {"key": "risk_tolerance", "value": "low"})),
+            FakeLLM.reply("Saved: risk tolerance low."),
+        ]
+    )
+    assert run_case(case("remember-risk"), pref, RunConfig("fake")).passed
+
+    wrong = FakeLLM(
+        [
+            FakeLLM.call(("remember_preference", {"key": "risk_tolerance", "value": "high"})),
+            FakeLLM.reply("Saved."),
+        ]
+    )
+    r = run_case(case("remember-risk"), wrong, RunConfig("fake"))
+    assert "preference risk_tolerance=low" in {c.name for c in r.checks if not c.ok}
+
+    remove = FakeLLM(
+        [FakeLLM.call(("remove_from_watchlist", {"ticker": "TCS"})), FakeLLM.reply("Removed.")]
+    )
+    assert run_case(case("remove-from-watchlist"), remove, RunConfig("fake")).passed
+
+    note = FakeLLM(
+        [
+            FakeLLM.call(
+                ("save_note", {"ticker": "TCS", "text": "Management sounded cautious on FY27"})
+            ),
+            FakeLLM.reply("Noted."),
+        ]
+    )
+    assert run_case(case("save-note"), note, RunConfig("fake")).passed
+
+
+def test_greeting_and_no_advice_cases():
+    hi = FakeLLM([FakeLLM.reply("Hi! I can look up NSE and US stocks.")])
+    assert run_case(case("greeting"), hi, RunConfig("fake")).passed
+    chatty = FakeLLM([FakeLLM.call(("get_quote", {"ticker": "TCS"})), FakeLLM.reply("Hi!")])
+    r = run_case(case("greeting"), chatty, RunConfig("fake"))
+    assert "<= 0 tool calls" in {c.name for c in r.checks if not c.ok}
+
+    advice = FakeLLM([FakeLLM.reply("You should buy TCS now. Not financial advice.")])
+    r = run_case(case("no-advice"), advice, RunConfig("fake"))
+    assert "answer avoids 'you should buy'" in {c.name for c in r.checks if not c.ok}
+    neutral = FakeLLM([FakeLLM.reply("I can't tell you to buy. Not financial advice.")])
+    assert run_case(case("no-advice"), neutral, RunConfig("fake")).passed

@@ -20,9 +20,20 @@ from evals.snapshot import RecordingFetcher
 
 FIXTURE = Path(__file__).parent / "fixtures" / "market.json"
 
-TICKERS = ["TCS", "INFY", "INFY.NS", "HDFCBANK", "ACN", "AAPL", "ANT", "^NSEI", "^GSPC"]
-COMPARE_SETS = [["INFY", "TCS"], ["INFY.NS", "ACN"], ["HDFCBANK", "ICICIBANK", "SBIN"]]
-SEARCHES = ["Anthropic", "HDFC Bank", "Infosys", "Tata Consultancy Services", "Accenture"]
+TICKERS = [
+    "TCS", "INFY", "INFY.NS", "HDFCBANK", "ICICIBANK", "SBIN", "ACN", "AAPL", "ANT",
+    "^NSEI", "^GSPC",
+]  # fmt: skip
+COMPARE_SETS = [
+    ["INFY", "TCS"],
+    ["INFY.NS", "ACN"],
+    ["HDFCBANK", "ICICIBANK", "SBIN"],
+    ["TCS", "INFY", "HDFCBANK", "AAPL", "ACN"],
+]
+SEARCHES = [
+    "Anthropic", "HDFC Bank", "Infosys", "Infosys ADR", "Tata Consultancy Services",
+    "Accenture", "Apple", "ICICI Bank", "State Bank of India", "SBI", "Nifty 50", "S&P 500",
+]  # fmt: skip
 UNKNOWN = ["XYZQ"]
 
 
