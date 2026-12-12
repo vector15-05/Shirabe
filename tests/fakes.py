@@ -40,3 +40,18 @@ class FakeFetcher:
 
     def search(self, query, max_results):
         return self.searches.get(query.lower(), [])[:max_results]
+
+
+class Clock:
+    """Mutable clock shared by MarketData and Memory in tests."""
+
+    def __init__(self, start: datetime = THU_9PM_IST):
+        self.t = start
+
+    def __call__(self) -> datetime:
+        return self.t
+
+    def advance(self, **kw) -> None:
+        from datetime import timedelta
+
+        self.t += timedelta(**kw)

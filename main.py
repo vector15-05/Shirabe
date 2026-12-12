@@ -11,6 +11,7 @@ from agent.context import build_system_prompt, load_prompt
 from agent.harness import Agent
 from agent.llm import GeminiClient
 from agent.market import IST, MarketData
+from agent.memory import Memory
 from agent.tools import build_registry
 from agent.trace import TraceWriter
 from ui.cli import run_cli
@@ -32,7 +33,9 @@ def main() -> int:
         format="%(asctime)s %(name)s %(levelname)s %(message)s",
     )
 
-    market = MarketData(default_market=settings.default_market)
+    memory = Memory(settings.db_path)
+    memory.cache_purge_expired()
+    market = MarketData(default_market=settings.default_market, cache=memory)
     rules = load_prompt("rules.md")
     renderer = Renderer()
     trace = TraceWriter(settings.traces_dir)

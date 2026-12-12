@@ -40,7 +40,7 @@ def clean(close: pd.Series) -> pd.Series:
     yfinance returns exchange-local tz-aware timestamps; stripping the tz (keeping
     wall-clock dates) lets Indian, US and FX series line up by calendar date.
     """
-    s = pd.Series(close, dtype="float64").dropna()
+    s = pd.Series(close, dtype="float64").rename(None).dropna()
     s = s[s > 0]
     idx = pd.DatetimeIndex(s.index)
     if idx.tz is not None:

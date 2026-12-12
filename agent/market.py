@@ -18,7 +18,7 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, time, timedelta
 from email.utils import parsedate_to_datetime
-from typing import Protocol
+from typing import Any, Protocol
 from zoneinfo import ZoneInfo
 
 import pandas as pd
@@ -34,6 +34,17 @@ HISTORY_YEARS = 5
 HISTORY_BUFFER_DAYS = 15
 
 FX_USD_INR = "INR=X"  # INR per 1 USD
+
+# Cache lifetimes
+PRICE_TTL_OPEN = timedelta(minutes=15)
+PRICE_TTL_CLOSED_MAX = timedelta(hours=2)
+EXISTS_TTL = timedelta(days=7)
+MISSING_TTL = timedelta(days=1)  # so new listings show up within a day
+INFO_TTL = timedelta(days=1)
+NEWS_TTL = timedelta(hours=1)
+SEARCH_TTL = timedelta(days=1)
+SEARCH_FETCH = 16  # results requested per search (tool limit is at most 8 after filtering)
+MEMO_SECONDS = timedelta(seconds=60)
 
 HOLIDAY_NOTE = "exchange holidays not checked"
 
@@ -243,30 +254,94 @@ def _normalize(raw: str) -> tuple[str, str | None]:
     return s, None
 
 
+class Cache(Protocol):
+    """Persistent key/value cache with expiry (agent.memory.Memory implements it)."""
+
+    def cache_get(self, key: str) -> Any | None: ...
+
+    def cache_set(self, key: str, value: Any, expires_at: datetime) -> None: ...
+
+
 class MarketData:
-    """Market data access with a per-session in-memory memo (SQLite cache: Phase 2)."""
+    """Market data access. Every fetch goes through a two-level cache: an in-process
+    memo, then an optional persistent Cache (SQLite), both with expiry times.
+
+    Raw data is cached (recent rows, closes, company info), not finished tool
+    outputs, so labels like market status and as-of are always computed fresh.
+    """
 
     def __init__(
         self,
         fetcher: Fetcher | None = None,
         default_market: str = "IN",
         now: Callable[[], datetime] | None = None,
+        cache: Cache | None = None,
     ) -> None:
         self.fetcher = fetcher if fetcher is not None else YFinanceFetcher()
         self.default_market = default_market
         self.now = now or (lambda: datetime.now(IST))
-        self._exists: dict[str, bool] = {}
-        self._info: dict[str, dict] = {}
-        self._closes: dict[str, pd.Series] = {}
-        self._usd_inr: tuple[float, str] | None = None
+        self.cache = cache
+        self._memo: dict[str, tuple[datetime, Any]] = {}
+
+    # --- caching ----------------------------------------------------------------------
+
+    def _cached(
+        self,
+        key: str,
+        expires: Callable[[Any], datetime],
+        fetch: Callable[[], Any],
+        encode: Callable[[Any], Any] = lambda v: v,
+        decode: Callable[[Any], Any] = lambda v: v,
+    ) -> Any:
+        now = self.now()
+        hit = self._memo.get(key)
+        if hit and hit[0] > now:
+            return hit[1]
+        if self.cache is not None:
+            stored = self.cache.cache_get(key)
+            if stored is not None:
+                value = decode(stored)
+                # the persistent cache checked expiry; keep it in memory briefly
+                self._memo[key] = (now + MEMO_SECONDS, value)
+                return value
+        value = fetch()
+        until = expires(value)
+        self._memo[key] = (until, value)
+        if self.cache is not None:
+            self.cache.cache_set(key, encode(value), until)
+        return value
+
+    def price_data_expiry(self, symbol: str) -> datetime:
+        """When cached prices for `symbol` go stale: 15 min while its market trades,
+        otherwise the next open or 2 hours, whichever is sooner (Yahoo sometimes
+        fills in a session's close late)."""
+        now = self.now()
+        market = market_of(symbol)
+        if market is None or self.market_status(market)["status"] == "open":
+            return now + PRICE_TTL_OPEN
+        return min(self.next_open(market), now + PRICE_TTL_CLOSED_MAX)
+
+    def _in(self, delta: timedelta) -> Callable[[Any], datetime]:
+        return lambda _: self.now() + delta
+
+    def recent(self, symbol: str) -> pd.DataFrame:
+        """Last ~5 sessions, unadjusted, raw rows (incl. a row with an empty close)."""
+        return self._cached(
+            f"recent:{symbol}",
+            lambda _: self.price_data_expiry(symbol),
+            lambda: _frame_or_empty(self.fetcher.history(symbol, period="5d", auto_adjust=False)),
+            encode_frame,
+            decode_frame,
+        )
 
     # --- resolution --------------------------------------------------------------
 
     def _symbol_exists(self, symbol: str) -> bool:
-        if symbol not in self._exists:
-            df = self.fetcher.history(symbol, period="5d", auto_adjust=False)
-            self._exists[symbol] = df is not None and not df.empty
-        return self._exists[symbol]
+        return self._cached(
+            f"exists:{symbol}",
+            lambda found: self.now() + (EXISTS_TTL if found else MISSING_TTL),
+            lambda: not self.recent(symbol).empty,
+        )
 
     def resolve(self, raw: str, market: str | None = None) -> Instrument:
         """Turn user input into a concrete listing. See PRD 6.1 for the rules."""
@@ -321,9 +396,9 @@ class MarketData:
     # --- raw-ish data (internal: never hand these to the LLM) ----------------------
 
     def info(self, inst: Instrument) -> dict:
-        if inst.symbol not in self._info:
-            self._info[inst.symbol] = self.fetcher.info(inst.symbol) or {}
-        return self._info[inst.symbol]
+        return self._cached(
+            f"info:{inst.symbol}", self._in(INFO_TTL), lambda: self.fetcher.info(inst.symbol) or {}
+        )
 
     def name(self, inst: Instrument) -> str:
         if inst.is_index:
@@ -333,13 +408,21 @@ class MarketData:
 
     def closes(self, symbol: str) -> pd.Series:
         """Adjusted daily closes covering HISTORY_YEARS plus a buffer (cleaned)."""
-        if symbol not in self._closes:
+
+        def fetch() -> pd.Series:
             start = self.now().date() - timedelta(days=365 * HISTORY_YEARS + HISTORY_BUFFER_DAYS)
             df = self.fetcher.history(symbol, start=start, auto_adjust=True)
             if df is None or df.empty or "Close" not in df:
                 raise MarketDataError(f"no price history for {symbol}")
-            self._closes[symbol] = analytics.clean(df["Close"])
-        return self._closes[symbol]
+            return analytics.clean(df["Close"])
+
+        return self._cached(
+            f"closes:{symbol}",
+            lambda _: self.price_data_expiry(symbol),
+            fetch,
+            encode_series,
+            decode_series,
+        )
 
     # --- market clock -------------------------------------------------------------------
 
@@ -354,23 +437,30 @@ class MarketData:
             "note": HOLIDAY_NOTE,
         }
 
+    def next_open(self, market: str) -> datetime:
+        """The next session open after now (weekends skipped; holidays not known)."""
+        m = MARKETS[market]
+        local = self.now().astimezone(m.tz)
+        candidate = datetime.combine(local.date(), m.open, tzinfo=m.tz)
+        if local >= candidate:
+            candidate += timedelta(days=1)
+        while candidate.weekday() >= 5:
+            candidate += timedelta(days=1)
+        return candidate
+
     def _ist(self, dt: datetime | None = None) -> str:
         return (dt or self.now()).astimezone(IST).strftime("%Y-%m-%d %H:%M IST")
 
     # --- currency conversion ----------------------------------------------------------
 
     def usd_inr(self) -> tuple[float, str]:
-        """Latest USD/INR rate (INR per 1 USD) and its as-of label, fetched once per session."""
-        if self._usd_inr is None:
-            df = self.fetcher.history(FX_USD_INR, period="5d", auto_adjust=False)
-            if df is None or df.empty or "Close" not in df:
-                raise MarketDataError("USD/INR rate unavailable")
-            close = analytics.clean(df["Close"])
-            if close.empty:
-                raise MarketDataError("USD/INR rate unavailable")
-            label = f"close of {close.index[-1].strftime('%Y-%m-%d')}"
-            self._usd_inr = (float(close.iloc[-1]), label)
-        return self._usd_inr
+        """Latest USD/INR rate (INR per 1 USD) and its as-of label (cached ~15 min)."""
+        df = self.recent(FX_USD_INR)
+        close = analytics.clean(df["Close"]) if "Close" in df else pd.Series(dtype=float)
+        if close.empty:
+            raise MarketDataError("USD/INR rate unavailable")
+        label = f"close of {close.index[-1].strftime('%Y-%m-%d')}"
+        return float(close.iloc[-1]), label
 
     def inr_equivalent(self, usd_amounts: dict[str, float | None]) -> dict:
         """Convert USD amounts to INR at the latest rate.
@@ -388,8 +478,8 @@ class MarketData:
     # --- outputs for tools ------------------------------------------------------------
 
     def quote(self, inst: Instrument) -> dict:
-        df = self.fetcher.history(inst.symbol, period="5d", auto_adjust=False)
-        if df is None or df.empty or len(df) < 2:
+        df = self.recent(inst.symbol)
+        if df.empty or len(df) < 2:
             raise MarketDataError(f"no recent prices for {inst.symbol}")
         close = analytics.clean(df["Close"])
         price, prev = float(close.iloc[-1]), float(close.iloc[-2])
@@ -510,7 +600,11 @@ class MarketData:
         q = query.strip()
         if not q:
             raise MarketDataError("empty search query")
-        raw = self.fetcher.search(q, max_results=max(10, limit * 2))
+        raw = self._cached(
+            f"search:{q.lower()}",
+            self._in(SEARCH_TTL),
+            lambda: self.fetcher.search(q, max_results=SEARCH_FETCH),
+        )
         matches, seen = [], set()
         for r in raw:
             m = _search_match(r)
@@ -528,11 +622,15 @@ class MarketData:
         url = "https://news.google.com/rss/search?" + urllib.parse.urlencode(
             {"q": query, "hl": hl, "gl": gl, "ceid": f"{gl}:en"}
         )
-        try:
-            xml_bytes = self.fetcher.http_get(url, timeout=8)
-        except Exception as e:
-            raise MarketDataError(f"news feed unavailable: {type(e).__name__}") from e
-        items = parse_news_rss(xml_bytes)[:limit]
+
+        def fetch() -> list[dict]:
+            try:
+                xml_bytes = self.fetcher.http_get(url, timeout=8)
+            except Exception as e:
+                raise MarketDataError(f"news feed unavailable: {type(e).__name__}") from e
+            return parse_news_rss(xml_bytes)
+
+        items = self._cached(f"news:{url}", self._in(NEWS_TTL), fetch)[:limit]
         return {
             "symbol": inst.symbol,
             "query": query,
@@ -543,6 +641,58 @@ class MarketData:
 
 
 # --- helpers ----------------------------------------------------------------------------
+
+
+def market_of(symbol: str) -> str | None:
+    """Which market's clock governs a symbol's prices (None = round-the-clock, e.g. FX)."""
+    if symbol.endswith((".NS", ".BO")):
+        return "IN"
+    if symbol.startswith("^"):
+        return INDICES[symbol][0] if symbol in INDICES else None
+    if symbol.endswith("=X"):
+        return None
+    return "US"
+
+
+def _frame_or_empty(df: pd.DataFrame | None) -> pd.DataFrame:
+    return df if df is not None else pd.DataFrame()
+
+
+def encode_frame(df: pd.DataFrame) -> dict:
+    """Close/Volume rows -> JSON, keeping exchange-local wall times and the tz name."""
+    if df.empty:
+        return {"tz": None, "index": [], "close": [], "volume": []}
+    idx = pd.DatetimeIndex(df.index)
+    tz = str(idx.tz) if idx.tz is not None else None
+    naive = idx.tz_localize(None) if idx.tz is not None else idx
+    close = df["Close"] if "Close" in df else pd.Series([None] * len(df))
+    volume = df["Volume"] if "Volume" in df else pd.Series([0] * len(df))
+    return {
+        "tz": tz,
+        "index": [t.isoformat() for t in naive],
+        "close": [None if pd.isna(v) else float(v) for v in close],
+        "volume": [None if pd.isna(v) else float(v) for v in volume],
+    }
+
+
+def decode_frame(d: dict) -> pd.DataFrame:
+    if not d["index"]:
+        return pd.DataFrame()
+    idx = pd.DatetimeIndex(pd.to_datetime(d["index"]))
+    if d["tz"]:
+        idx = idx.tz_localize(d["tz"])
+    return pd.DataFrame(
+        {"Close": pd.array(d["close"], dtype="float64"), "Volume": d["volume"]}, index=idx
+    )
+
+
+def encode_series(s: pd.Series) -> dict:
+    return {"dates": [t.strftime("%Y-%m-%d") for t in s.index], "values": s.tolist()}
+
+
+def decode_series(d: dict) -> pd.Series:
+    return pd.Series(d["values"], index=pd.DatetimeIndex(d["dates"]), dtype="float64")
+
 
 # Yahoo exchange codes for US venues (NASDAQ tiers, NYSE, NYSE American/Arca, Cboe BZX)
 US_EXCHANGES = {"NMS", "NGM", "NCM", "NAS", "NYQ", "ASE", "PCX", "BTS"}
