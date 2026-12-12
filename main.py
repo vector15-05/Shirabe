@@ -102,6 +102,7 @@ def main() -> int:
         index,
         usage_today=llm.today,
         limits=settings.daily_limits,
+        trace_path=trace.path,
     )
     return 0
 

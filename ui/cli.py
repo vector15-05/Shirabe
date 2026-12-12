@@ -11,12 +11,14 @@ from agent.harness import Agent
 from agent.llm import LLMError
 from agent.memory import Memory
 from agent.rag import NotesIndex
+from agent.trace import last_turn, read_trace
 from ui.render import (
     Renderer,
     notes_table,
     prefs_table,
     prompt_table,
     today_table,
+    trace_table,
     usage_table,
     watchlist_table,
 )
@@ -29,6 +31,7 @@ COMMANDS = {
     "/prefs": "your saved preferences",
     "/plan": "the plan drafted for your last question",
     "/usage": "token usage for this session, per model",
+    "/trace": "step-by-step timeline of the last answer",
     "/clear": "forget the conversation history",
     "/quit": "exit (also Ctrl+D)",
 }
@@ -52,6 +55,7 @@ def handle_command(
     index: NotesIndex | None = None,
     usage_today: Callable[[], list[dict]] | None = None,
     limits: dict[str, int] | None = None,
+    trace_path: Path | None = None,
 ) -> bool:
     """Run a slash command. Returns False when the CLI should exit.
 
@@ -87,6 +91,9 @@ def handle_command(
             if plan.tickers:
                 lines.append(f"  tickers: {', '.join(plan.tickers)}")
             console.print("[bold]Last plan[/]\n" + "\n".join(lines))
+    elif cmd == "/trace":
+        records = read_trace(trace_path) if trace_path and trace_path.exists() else []
+        console.print(trace_table(last_turn(records)))
     elif cmd == "/clear":
         agent.clear_history()
         console.print("[dim]History cleared.[/]")
@@ -157,6 +164,7 @@ def run_cli(
     index: NotesIndex | None = None,
     usage_today: Callable[[], list[dict]] | None = None,
     limits: dict[str, int] | None = None,
+    trace_path: Path | None = None,
 ) -> None:
     from prompt_toolkit import PromptSession
     from prompt_toolkit.history import FileHistory
@@ -180,7 +188,9 @@ def run_cli(
         if not text:
             continue
         if text.startswith("/"):
-            if not handle_command(text, agent, console, memory, index, usage_today, limits):
+            if not handle_command(
+                text, agent, console, memory, index, usage_today, limits, trace_path
+            ):
                 break
             continue
         try:

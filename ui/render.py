@@ -187,6 +187,72 @@ def prompt_table(parts: list, total_chars: int) -> Table:
     return t
 
 
+def _ms_since(start: str, ts: str) -> str:
+    from datetime import datetime
+
+    delta = datetime.fromisoformat(ts) - datetime.fromisoformat(start)
+    return f"{delta.total_seconds():.1f}s"
+
+
+def trace_table(records: list[dict]) -> Table | str:
+    """Timeline of one turn from its trace records (see agent.trace)."""
+    if not records:
+        return "[dim]No turns traced yet this session.[/]"
+    t0 = records[0]["ts"]
+    t = Table(title=f"Last turn: {escape(_clip(records[0].get('user_text'), 70))}",
+              title_justify="left")  # fmt: skip
+    for col in ("at", "step", "detail", "size / tokens"):
+        t.add_column(col, justify="right" if col in ("at", "size / tokens") else "left",
+                     overflow="fold")  # fmt: skip
+    for r in records:
+        at = _ms_since(t0, r["ts"])
+        kind = r["event"]
+        if kind == "PlanCreated":
+            plan = r.get("plan")
+            detail = (
+                plan_summary(plan)
+                if plan and (plan["steps"] or plan["skill"])
+                else (r.get("error") or "(no plan needed)")
+            )
+            usage = r.get("usage") or {}
+            t.add_row(at, "plan", escape(detail), _tokens(usage))
+        elif kind == "PromptBuilt":
+            trimmed = [p["name"] for p in r["parts"] if p["level"] > 0]
+            detail = "trimmed: " + ", ".join(trimmed) if trimmed else "no parts trimmed"
+            t.add_row(at, "prompt", detail, f"{r['chars']:,} chars")
+        elif kind == "LLMCalled":
+            mode = " (tools off)" if r["tool_mode"] == "none" else ""
+            calls = f" → {r['tool_calls']} tool call(s)" if r["tool_calls"] else " → answer"
+            t.add_row(at, f"llm #{r['step']}", f"{r['model']}{mode}{calls}", _tokens(r["usage"]))
+        elif kind == "ToolFinished":
+            mark = "[green]✓[/]" if r["ok"] else "[red]✗[/]"
+            call = escape(f"{r['name']}({short_args(r['args'])})")
+            extra = " [yellow]truncated[/]" if r["truncated"] else ""
+            if not r["ok"]:
+                extra += f" [dim]{escape(str(r['result'].get('error', '')))[:80]}[/]"
+            t.add_row(at, "tool", f"{mark} {call} [dim]{r['duration_ms']}ms[/]{extra}",
+                      f"{r['size']:,} chars")  # fmt: skip
+        elif kind == "StepCapHit":
+            t.add_row(at, "[yellow]cap[/]", f"step limit {r['steps']} reached", "")
+        elif kind == "Error":
+            t.add_row(at, "[red]error[/]", escape(r["message"]), "")
+        elif kind == "AnswerReady":
+            total = sum(
+                u["input_tokens"] + u["output_tokens"] + u["thinking_tokens"]
+                for u in r["usage"].values()
+            )
+            t.add_row(at, "answer", f"{r['steps']} step(s), {len(r['text']):,} chars",
+                      f"{total:,} tokens")  # fmt: skip
+    return t
+
+
+def _tokens(usage: dict) -> str:
+    if not usage:
+        return ""
+    think = f" +{usage['thinking_tokens']:,} think" if usage.get("thinking_tokens") else ""
+    return f"{usage['input_tokens']:,} in / {usage['output_tokens']:,} out{think}"
+
+
 def _clip(text: str | None, limit: int) -> str:
     if not text:
         return ""

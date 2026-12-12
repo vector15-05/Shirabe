@@ -57,6 +57,7 @@ class CaseResult:
     seconds: float
     snapshot_misses: list[str] = field(default_factory=list)
     plan: dict | None = None
+    prompt_chars: int | None = None
     error: str | None = None
     quota_exhausted: bool = False
 
@@ -171,6 +172,7 @@ def run_case(
         error=err.message if err else None,
         quota_exhausted=bool(err and err.quota_exhausted),
         plan=next((e.plan for e in events if type(e).__name__ == "PlanCreated"), None),
+        prompt_chars=next((e.chars for e in events if type(e).__name__ == "PromptBuilt"), None),
     )
 
 
@@ -223,6 +225,7 @@ def summary(results: list[CaseResult]) -> dict:
     count = {k: sum(r.status == k for r in results) for k in ("pass", "fail", "error", "not_run")}
     judged = count["pass"] + count["fail"]
     answered = [r for r in results if r.steps is not None]
+    prompted = [r for r in results if r.prompt_chars]
     return {
         "cases": len(results),
         "passed": count["pass"],
@@ -234,6 +237,9 @@ def summary(results: list[CaseResult]) -> dict:
         "llm_calls": sum(r.llm_calls for r in results),
         "avg_steps": (
             round(sum(r.steps for r in answered) / len(answered), 2) if answered else None
+        ),
+        "avg_prompt_chars": (
+            round(sum(r.prompt_chars for r in prompted) / len(prompted)) if prompted else None
         ),
     }
 

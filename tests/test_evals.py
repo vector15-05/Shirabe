@@ -158,6 +158,7 @@ def test_run_all_throttles_summarizes_and_saves(tmp_path):
     path = save_results(results, "fake", tmp_path)
     saved = json.loads(path.read_text())
     assert saved["summary"] == s and saved["results"][0]["id"] == "quote-nse"
+    assert results[0].prompt_chars > 2000 and s["avg_prompt_chars"] > 2000
 
 
 def test_load_cases_filters_and_case_schema():

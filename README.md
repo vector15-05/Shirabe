@@ -20,7 +20,7 @@ uv run main.py
 ```
 
 Ask about any NSE, BSE or US stock, or ask it to keep a watchlist, notes and preferences.
-Commands: `/help`, `/watchlist`, `/notes [ticker or question]`, `/prefs`, `/plan`, `/reindex`, `/usage`, `/clear`, `/quit`.
+Commands: `/help`, `/watchlist`, `/notes [ticker or question]`, `/prefs`, `/plan`, `/reindex`, `/usage`, `/trace`, `/clear`, `/quit`.
 Your watchlist, notes, preferences and a market-data cache live in `data/agent.db`.
 Each session's events are logged to `data/traces/<timestamp>.jsonl`.
 
