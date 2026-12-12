@@ -120,3 +120,74 @@ def usage_table(usage: dict[str, Usage]) -> Table:
             f"{totals.total_tokens:,}",
         )
     return t
+
+
+def _clip(text: str | None, limit: int) -> str:
+    if not text:
+        return ""
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+def watchlist_table(result: dict) -> Table | str:
+    if "error" in result:
+        return f"[red]Error:[/] {result['error']}"
+    entries = result.get("entries", [])
+    if not entries:
+        return "[dim]Your watchlist is empty. Try: add TCS to my watchlist[/]"
+    t = Table(title=f"Watchlist ({len(entries)})", title_justify="left")
+    for col, justify in (
+        ("symbol", "left"),
+        ("name", "left"),
+        ("price", "right"),
+        ("day", "right"),
+        ("as of", "left"),
+        ("thesis", "left"),
+    ):
+        t.add_column(col, justify=justify, overflow="fold")
+    for e in entries:
+        if "price" in e:
+            sign = "₹" if e["currency"] == "INR" else "$"
+            price = f"{sign}{e['price']:,.2f}"
+            if "price_inr" in e:
+                price += f"\n[dim](≈ ₹{e['price_inr']:,.2f})[/]"
+            chg = e["change_pct"]
+            day = f"[{'green' if chg >= 0 else 'red'}]{chg:+.2f}%[/]"
+            as_of = e["as_of"].removeprefix("close of ")
+        else:
+            price, day, as_of = "[dim]n/a[/]", "", e.get("price_error", "")
+        t.add_row(
+            e["symbol"], _clip(e.get("name"), 28), price, day, as_of, _clip(e.get("thesis"), 60)
+        )
+    if result.get("note"):
+        t.caption = result["note"]
+    return t
+
+
+def notes_table(result: dict, filter_text: str = "") -> Table | str:
+    if "error" in result:
+        return f"[red]Error:[/] {result['error']}"
+    notes = result.get("notes", [])
+    if not notes:
+        suffix = f" for '{filter_text}'" if filter_text else ""
+        return f"[dim]No notes{suffix}.[/]"
+    title = "Notes" + (f" · {filter_text}" if filter_text else "")
+    t = Table(title=title, title_justify="left")
+    t.add_column("date")
+    t.add_column("stock")
+    t.add_column("note", overflow="fold")
+    for n in notes:
+        label = n["text"] if n["kind"] == "note" else f"[dim](old thesis)[/] {n['text']}"
+        t.add_row(n["date"], n.get("symbol") or "", label)
+    return t
+
+
+def prefs_table(prefs: dict[str, str]) -> Table | str:
+    if not prefs:
+        return "[dim]No preferences saved. Try: remember my horizon is long[/]"
+    t = Table(title="Preferences", title_justify="left")
+    t.add_column("preference")
+    t.add_column("value")
+    for k in ("risk_tolerance", "horizon", "sectors", "default_market"):
+        if k in prefs:
+            t.add_row(k.replace("_", " "), prefs[k])
+    return t

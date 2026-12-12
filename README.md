@@ -19,7 +19,9 @@ cp .env.example .env     # then add your GEMINI_API_KEY and model names
 uv run main.py
 ```
 
-Ask about any NSE, BSE or US stock. Commands: `/help`, `/usage`, `/clear`, `/quit`.
+Ask about any NSE, BSE or US stock, or ask it to keep a watchlist, notes and preferences.
+Commands: `/help`, `/watchlist`, `/notes [ticker or words]`, `/prefs`, `/usage`, `/clear`, `/quit`.
+Your watchlist, notes, preferences and a market-data cache live in `data/agent.db`.
 Each session's events are logged to `data/traces/<timestamp>.jsonl`.
 
 To check market data without an API key:

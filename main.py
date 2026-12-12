@@ -65,7 +65,7 @@ def main() -> int:
         f"{settings.model_main} · /help for commands\n"
         "[dim]Analysis only, not financial advice.[/]"
     )
-    run_cli(agent, renderer, settings.data_dir / "cli_history", banner)
+    run_cli(agent, renderer, settings.data_dir / "cli_history", banner, memory)
     return 0
 
 

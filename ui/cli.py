@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 from rich.console import Console
 
 from agent.harness import Agent
-from ui.render import Renderer, usage_table
+from agent.memory import Memory
+from ui.render import Renderer, notes_table, prefs_table, usage_table, watchlist_table
 
 COMMANDS = {
     "/help": "show this help",
+    "/watchlist": "your watchlist with latest prices",
+    "/notes": "recent notes; /notes TICKER or /notes some words to filter",
+    "/prefs": "your saved preferences",
     "/usage": "token usage for this session, per model",
     "/clear": "forget the conversation history",
     "/quit": "exit (also Ctrl+D)",
@@ -20,15 +25,20 @@ HELP_TEXT = (
     "Ask about any NSE, BSE or US stock, e.g.\n"
     "  [cyan]How has INFY done vs the Nifty IT this year?[/]\n"
     "  [cyan]Compare HDFCBANK, ICICIBANK and SBIN over 6 months[/]\n"
-    "  [cyan]Why did AAPL move today?[/]\n\n"
+    "  [cyan]Add TCS to my watchlist: steady compounder, AI deals should lift growth[/]\n"
+    "  [cyan]Remember my horizon is long and risk tolerance medium[/]\n\n"
     + "\n".join(f"  [bold]{c}[/]  {d}" for c, d in COMMANDS.items())
     + "\n\nCtrl+C cancels a running answer."
 )
 
 
-def handle_command(text: str, agent: Agent, console: Console) -> bool:
-    """Run a slash command. Returns False when the CLI should exit."""
-    cmd = text.split()[0].lower()
+def handle_command(text: str, agent: Agent, console: Console, memory: Memory | None = None) -> bool:
+    """Run a slash command. Returns False when the CLI should exit.
+
+    /watchlist and /notes call the same tools the model uses, with no LLM call.
+    """
+    cmd, _, arg = text.strip().partition(" ")
+    cmd, arg = cmd.lower(), arg.strip()
     if cmd in ("/quit", "/exit"):
         return False
     if cmd == "/help":
@@ -41,21 +51,69 @@ def handle_command(text: str, agent: Agent, console: Console) -> bool:
     elif cmd == "/clear":
         agent.clear_history()
         console.print("[dim]History cleared.[/]")
+    elif cmd == "/watchlist":
+        with console.status("[dim]fetching prices…[/]"):
+            result = agent.registry.execute("get_watchlist", {"with_prices": True})
+        console.print(watchlist_table(result))
+    elif cmd == "/notes":
+        console.print(notes_table(_notes(agent, arg), arg))
+    elif cmd == "/prefs":
+        console.print(prefs_table(memory.prefs() if memory else {}))
     else:
         console.print(f"[yellow]Unknown command {cmd}.[/] Try /help.")
     return True
 
 
-def run_cli(agent: Agent, renderer: Renderer, history_file: Path, banner: str) -> None:
+def _notes(agent: Agent, arg: str) -> dict:
+    """One word: notes on that ticker if any, else a word search. Several words: search."""
+    if arg and " " not in arg:
+        by_ticker = agent.registry.execute("get_notes", {"ticker": arg, "limit": 10})
+        if by_ticker.get("notes"):
+            return by_ticker
+    args = {"limit": 10, **({"query": arg} if arg else {})}
+    return agent.registry.execute("get_notes", args)
+
+
+def make_completer(tickers: Callable[[], Iterable[str]]):
+    """Slash commands at the start of the line; watchlist tickers anywhere else."""
+    from prompt_toolkit.completion import Completer, Completion
+
+    class ShirabeCompleter(Completer):
+        def get_completions(self, document, complete_event):
+            text = document.text_before_cursor
+            if text.startswith("/") and " " not in text:
+                for c in COMMANDS:
+                    if c.startswith(text.lower()):
+                        yield Completion(c, start_position=-len(text))
+                return
+            word = document.get_word_before_cursor(WORD=True)
+            if len(word) < 1:
+                return
+            for t in tickers():
+                for option in dict.fromkeys([t, t.removesuffix(".NS").removesuffix(".BO")]):
+                    if option.upper().startswith(word.upper()) and option.upper() != word.upper():
+                        yield Completion(option, start_position=-len(word))
+
+    return ShirabeCompleter()
+
+
+def run_cli(
+    agent: Agent,
+    renderer: Renderer,
+    history_file: Path,
+    banner: str,
+    memory: Memory | None = None,
+) -> None:
     from prompt_toolkit import PromptSession
-    from prompt_toolkit.completion import WordCompleter
     from prompt_toolkit.history import FileHistory
 
     console = renderer.console
     history_file.parent.mkdir(parents=True, exist_ok=True)
     session = PromptSession(
         history=FileHistory(str(history_file)),
-        completer=WordCompleter(list(COMMANDS), sentence=True),
+        completer=make_completer(
+            lambda: [e["symbol"] for e in memory.watchlist()] if memory else []
+        ),
     )
     console.print(banner)
     while True:
@@ -68,7 +126,7 @@ def run_cli(agent: Agent, renderer: Renderer, history_file: Path, banner: str) -
         if not text:
             continue
         if text.startswith("/"):
-            if not handle_command(text, agent, console):
+            if not handle_command(text, agent, console, memory):
                 break
             continue
         try:
