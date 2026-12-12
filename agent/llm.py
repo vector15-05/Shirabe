@@ -95,6 +95,9 @@ class RateLimitError(LLMError):
         return self.scope == "day"
 
 
+EmbedTask = Literal["document", "query"]
+
+
 class LLMClient(Protocol):
     def generate(
         self,
@@ -105,10 +108,17 @@ class LLMClient(Protocol):
         tool_mode: ToolMode = "auto",
     ) -> LLMResponse: ...
 
+    def embed(
+        self, model: str, texts: list[str], task: EmbedTask, dim: int | None = None
+    ) -> list[list[float]]:
+        """One vector per text. task: "document" for stored text, "query" for searches."""
+        ...
+
 
 # --- Gemini ------------------------------------------------------------------------------
 
 RETRYABLE_CODES = {429, 500, 502, 503, 504}
+EMBED_BATCH = 100
 MAX_RETRY_DELAY_S = 60.0
 
 
@@ -301,19 +311,42 @@ class GeminiClient:
             automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
         )
         contents = to_gemini_contents(messages)
-        resp = self._call_with_retries(model, contents, config)
+        resp = self._with_retries(
+            lambda: self._client.models.generate_content(
+                model=model, contents=contents, config=config
+            )
+        )
         return from_gemini_response(resp, model)
 
-    def _call_with_retries(self, model, contents, config):
+    def embed(self, model, texts, task, dim=None) -> list[list[float]]:
+        from google.genai import types
+
+        config = types.EmbedContentConfig(
+            task_type="RETRIEVAL_QUERY" if task == "query" else "RETRIEVAL_DOCUMENT",
+            output_dimensionality=dim,
+        )
+        vectors: list[list[float]] = []
+        for i in range(0, len(texts), EMBED_BATCH):  # API takes up to 100 texts per request
+            batch = texts[i : i + EMBED_BATCH]
+            resp = self._with_retries(
+                lambda b=batch: self._client.models.embed_content(
+                    model=model, contents=b, config=config
+                )
+            )
+            got = [list(e.values or []) for e in (resp.embeddings or [])]
+            if len(got) != len(batch):
+                raise LLMError(f"embedding returned {len(got)} vectors for {len(batch)} texts")
+            vectors += got
+        return vectors
+
+    def _with_retries(self, call):
         from google.genai import errors
 
         attempt = 0
         while True:
             self._pace()
             try:
-                return self._client.models.generate_content(
-                    model=model, contents=contents, config=config
-                )
+                return call()
             except errors.APIError as e:
                 code = e.code or 0
                 if code == 429:
@@ -351,6 +384,21 @@ def _describe(e) -> str:
 
 # --- fake for tests ----------------------------------------------------------------------
 
+_STOP = {"the", "a", "an", "and", "or", "of", "to", "in", "on", "for", "is", "my", "i", "what",
+         "did", "about", "it", "its", "be", "will", "with", "at", "by", "this", "that"}  # fmt: skip
+
+
+def fake_embedding(text: str, dim: int = 64) -> list[float]:
+    import hashlib
+
+    vec = [0.0] * dim
+    for word in re.findall(r"[a-z0-9]+", text.lower()):
+        if word in _STOP:
+            continue
+        h = int(hashlib.md5(word.encode()).hexdigest(), 16)
+        vec[h % dim] += 1.0
+    return vec
+
 
 Step = LLMResponse | BaseException | Callable[[dict], "LLMResponse"]
 
@@ -365,6 +413,8 @@ class FakeLLM:
     def __init__(self, script: list[Step] | None = None) -> None:
         self.script: list[Step] = list(script or [])
         self.requests: list[dict] = []
+        self.embed_requests: list[dict] = []
+        self.embed_error: BaseException | None = None
 
     def generate(self, model, system, messages, tools=None, tool_mode="auto") -> LLMResponse:
         request = {
@@ -383,6 +433,14 @@ class FakeLLM:
         if callable(step):
             return step(request)
         return step
+
+    def embed(self, model, texts, task, dim=None) -> list[list[float]]:
+        """Deterministic fake embeddings: hashed bag of words, so texts sharing words
+        are close. Good enough to test retrieval plumbing offline."""
+        self.embed_requests.append({"model": model, "texts": list(texts), "task": task})
+        if self.embed_error is not None:
+            raise self.embed_error
+        return [fake_embedding(t, dim or 64) for t in texts]
 
     @staticmethod
     def reply(text: str, model: str = "fake", tokens: tuple[int, int] = (10, 5)) -> LLMResponse:

@@ -57,6 +57,12 @@ MIGRATIONS: list[str] = [
         expires_at  TEXT NOT NULL
     );
     """,
+    # 2: embeddings for RAG, tagged with the model that made them ("model@dim")
+    """
+    ALTER TABLE notes ADD COLUMN embed_tag TEXT;
+    ALTER TABLE watchlist ADD COLUMN thesis_embedding BLOB;
+    ALTER TABLE watchlist ADD COLUMN thesis_embed_tag TEXT;
+    """,
 ]
 
 
@@ -161,7 +167,8 @@ class Memory:
         with self.conn:
             if old is None:
                 self.conn.execute(
-                    "INSERT INTO watchlist VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO watchlist (symbol, market, exchange, currency, name, thesis, "
+                    "added_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                     (symbol, market, exchange, currency, name, thesis, ts, ts),
                 )
                 return {"action": "added", "symbol": symbol, "thesis": thesis}
@@ -173,7 +180,8 @@ class Memory:
                     (symbol, old["thesis"], old["updated_at"]),
                 )
             self.conn.execute(
-                "UPDATE watchlist SET thesis = ?, updated_at = ? WHERE symbol = ?",
+                "UPDATE watchlist SET thesis = ?, updated_at = ?, thesis_embedding = NULL, "
+                "thesis_embed_tag = NULL WHERE symbol = ?",
                 (thesis, ts, symbol),
             )
         return {
@@ -268,6 +276,67 @@ class Memory:
         sql += " ORDER BY created_at DESC, id DESC LIMIT ?"
         args.append(limit)
         return [dict(r) for r in self.conn.execute(sql, args)]
+
+    # --- embeddings (RAG) -------------------------------------------------------------------
+    # Searchable items: every note (incl. old theses) and each current watchlist thesis.
+    # source "note" is keyed by note id, source "thesis" by symbol.
+
+    def pending_embeddings(self, tag: str) -> list[dict]:
+        """Items with no embedding, or one made by a different model/size."""
+        notes = self.conn.execute(
+            "SELECT 'note' AS source, CAST(id AS TEXT) AS key, text FROM notes "
+            "WHERE embed_tag IS NULL OR embed_tag != ? ORDER BY id",
+            (tag,),
+        )
+        theses = self.conn.execute(
+            "SELECT 'thesis' AS source, symbol AS key, thesis AS text FROM watchlist "
+            "WHERE thesis IS NOT NULL AND (thesis_embed_tag IS NULL OR thesis_embed_tag != ?) "
+            "ORDER BY rowid",
+            (tag,),
+        )
+        return [dict(r) for r in notes] + [dict(r) for r in theses]
+
+    def store_embedding(self, source: str, key: str, vector: bytes, tag: str) -> None:
+        with self.conn:
+            if source == "note":
+                self.conn.execute(
+                    "UPDATE notes SET embedding = ?, embed_tag = ? WHERE id = ?",
+                    (vector, tag, int(key)),
+                )
+            elif source == "thesis":
+                self.conn.execute(
+                    "UPDATE watchlist SET thesis_embedding = ?, thesis_embed_tag = ? "
+                    "WHERE symbol = ?",
+                    (vector, tag, key),
+                )
+            else:
+                raise ValueError(f"unknown source {source!r}")
+
+    def embedded_items(self, tag: str, symbol: str | None = None) -> list[dict]:
+        """Everything searchable that has an embedding from `tag`, with its metadata."""
+        note_sql = (
+            "SELECT 'note' AS source, CAST(id AS TEXT) AS key, symbol, kind, text, "
+            "created_at AS date, embedding FROM notes WHERE embed_tag = ?"
+        )
+        thesis_sql = (
+            "SELECT 'thesis' AS source, symbol AS key, symbol, 'current_thesis' AS kind, "
+            "thesis AS text, updated_at AS date, thesis_embedding AS embedding "
+            "FROM watchlist WHERE thesis IS NOT NULL AND thesis_embed_tag = ?"
+        )
+        args: list[Any] = [tag]
+        if symbol:
+            note_sql += " AND symbol = ?"
+            thesis_sql += " AND symbol = ?"
+            args.append(symbol)
+        rows = list(self.conn.execute(note_sql, args)) + list(self.conn.execute(thesis_sql, args))
+        return [dict(r) for r in rows]
+
+    def reset_embeddings(self) -> None:
+        with self.conn:
+            self.conn.execute("UPDATE notes SET embedding = NULL, embed_tag = NULL")
+            self.conn.execute(
+                "UPDATE watchlist SET thesis_embedding = NULL, thesis_embed_tag = NULL"
+            )
 
     # --- cache --------------------------------------------------------------------------------
 

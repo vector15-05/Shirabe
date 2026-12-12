@@ -2,7 +2,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from agent.memory import MAX_NOTE_CHARS, MAX_THESIS_CHARS, Memory, MemoryInputError
+from agent.memory import MAX_NOTE_CHARS, MAX_THESIS_CHARS, MIGRATIONS, Memory, MemoryInputError
 
 
 class Clock:
@@ -38,12 +38,33 @@ def add(mem, symbol="INFY.NS", thesis=None):
 def test_creates_db_and_migrates_once(tmp_path, clock):
     path = tmp_path / "data" / "agent.db"
     m = Memory(path, now=clock)
-    assert path.exists() and m.schema_version == 1
+    assert path.exists() and m.schema_version == len(MIGRATIONS)
     add(m, thesis="cheap")
     m.close()
     m2 = Memory(path, now=clock)  # reopening keeps data and doesn't re-run migrations
-    assert m2.schema_version == 1 and m2.get_watch("INFY.NS")["thesis"] == "cheap"
+    assert m2.schema_version == len(MIGRATIONS)
+    assert m2.get_watch("INFY.NS")["thesis"] == "cheap"
     m2.close()
+
+
+def test_upgrades_v1_database_keeping_data(tmp_path, clock):
+    import sqlite3
+
+    path = tmp_path / "old.db"
+    conn = sqlite3.connect(path)
+    conn.executescript(MIGRATIONS[0])
+    conn.execute("PRAGMA user_version = 1")
+    conn.execute(
+        "INSERT INTO watchlist VALUES ('TCS.NS','IN','NSE','INR','TCS','old thesis','t','t')"
+    )
+    conn.execute("INSERT INTO notes (symbol, kind, text, created_at) VALUES (NULL,'note','n','t')")
+    conn.commit()
+    conn.close()
+    m = Memory(path, now=clock)
+    assert m.schema_version == len(MIGRATIONS)
+    assert m.get_watch("TCS.NS")["thesis"] == "old thesis" and len(m.notes()) == 1
+    assert len(m.pending_embeddings("model@768")) == 2  # old data becomes searchable
+    m.close()
 
 
 # --- watchlist ---------------------------------------------------------------------------
