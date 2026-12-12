@@ -106,7 +106,10 @@ class LLMClient(Protocol):
         messages: list[Message],
         tools: list[dict] | None = None,
         tool_mode: ToolMode = "auto",
-    ) -> LLMResponse: ...
+        json_schema: dict | None = None,
+    ) -> LLMResponse:
+        """json_schema: ask for a JSON reply matching this schema (no tools)."""
+        ...
 
     def embed(
         self, model: str, texts: list[str], task: EmbedTask, dim: int | None = None
@@ -291,10 +294,12 @@ class GeminiClient:
                 self._sleep(wait)
         self._last_call = self._clock()
 
-    def generate(self, model, system, messages, tools=None, tool_mode="auto") -> LLMResponse:
+    def generate(
+        self, model, system, messages, tools=None, tool_mode="auto", json_schema=None
+    ) -> LLMResponse:
         from google.genai import types
 
-        gemini_tools = to_gemini_tools(tools)
+        gemini_tools = None if json_schema else to_gemini_tools(tools)
         config = types.GenerateContentConfig(
             system_instruction=system or None,
             temperature=self.temperature,
@@ -309,6 +314,8 @@ class GeminiClient:
                 else None
             ),
             automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
+            response_mime_type="application/json" if json_schema else None,
+            response_json_schema=json_schema,
         )
         contents = to_gemini_contents(messages)
         resp = self._with_retries(
@@ -416,13 +423,16 @@ class FakeLLM:
         self.embed_requests: list[dict] = []
         self.embed_error: BaseException | None = None
 
-    def generate(self, model, system, messages, tools=None, tool_mode="auto") -> LLMResponse:
+    def generate(
+        self, model, system, messages, tools=None, tool_mode="auto", json_schema=None
+    ) -> LLMResponse:
         request = {
             "model": model,
             "system": system,
             "messages": copy.deepcopy(messages),
             "tools": tools,
             "tool_mode": tool_mode,
+            "json_schema": json_schema,
         }
         self.requests.append(request)
         if not self.script:

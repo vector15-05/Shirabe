@@ -23,12 +23,14 @@ from agent.events import (
     Event,
     Listener,
     LLMCalled,
+    PlanCreated,
     StepCapHit,
     ToolFinished,
     ToolStarted,
     TurnStarted,
 )
 from agent.llm import LLMClient, LLMError, Message, RateLimitError, ToolResult, Usage
+from agent.planner import Plan, PlanResult, format_plan
 from agent.tools import Registry
 
 log = logging.getLogger("shirabe.harness")
@@ -71,6 +73,7 @@ class Agent:
         tool_result_max_chars: int = 4000,
         history_turns: int = 6,
         listeners: list[Listener] | None = None,
+        planner: Callable[[str, list[Message]], PlanResult] | None = None,
     ) -> None:
         self.llm = llm
         self.registry = registry
@@ -82,6 +85,8 @@ class Agent:
         self.listeners: list[Listener] = list(listeners or [])
         self.history: list[Message] = []
         self.session_usage: dict[str, Usage] = {}
+        self.planner = planner
+        self.last_plan: Plan | None = None
 
     # --- events ----------------------------------------------------------------------
 
@@ -101,6 +106,7 @@ class Agent:
         messages = [*self.history, Message("user", text=user_text)]
         turn_usage: dict[str, Usage] = {}
         self.emit(TurnStarted(user_text, len(system), len(self.history)))
+        system = self._with_plan(system, user_text, turn_usage)
 
         try:
             answer, steps = self._loop(system, tools, messages, turn_usage)
@@ -114,6 +120,22 @@ class Agent:
         self.history = self.history[-keep:] if keep else []
         self.emit(AnswerReady(answer, steps, turn_usage))
         return answer
+
+    def _with_plan(self, system: str, user_text: str, turn_usage: dict[str, Usage]) -> str:
+        """Run the planner (if any) and append its plan to the system prompt."""
+        self.last_plan = None
+        if self.planner is None:
+            return system
+        result = self.planner(user_text, self.history)
+        if result.usage is not None:
+            add_usage(turn_usage, result.usage)
+            add_usage(self.session_usage, result.usage)
+        plan = result.plan
+        self.emit(PlanCreated(plan.model_dump() if plan else None, result.error, result.usage))
+        if plan is None or not (plan.steps or plan.skill):
+            return system
+        self.last_plan = plan
+        return f"{system}\n\n{format_plan(plan)}"
 
     def _call(self, step, system, tools, messages, tool_mode, turn_usage):
         resp = self.llm.generate(self.model, system, messages, tools, tool_mode=tool_mode)

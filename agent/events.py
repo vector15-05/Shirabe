@@ -17,6 +17,13 @@ class TurnStarted:
 
 
 @dataclass
+class PlanCreated:
+    plan: dict | None  # {"steps", "tickers", "skill"}, or None if planning failed
+    error: str | None = None
+    usage: Usage | None = None
+
+
+@dataclass
 class LLMCalled:
     step: int
     model: str
@@ -61,5 +68,14 @@ class Error:
     quota_exhausted: bool = False  # daily quota used up: retrying today won't help
 
 
-Event = TurnStarted | LLMCalled | ToolStarted | ToolFinished | StepCapHit | AnswerReady | Error
+Event = (
+    TurnStarted
+    | PlanCreated
+    | LLMCalled
+    | ToolStarted
+    | ToolFinished
+    | StepCapHit
+    | AnswerReady
+    | Error
+)
 Listener = Callable[[Event], None]

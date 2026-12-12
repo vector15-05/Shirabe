@@ -13,6 +13,7 @@ from agent.llm import GeminiClient
 from agent.market import IST, MarketData
 from agent.memory import Memory
 from agent.memory_tools import register_memory_tools
+from agent.planner import Planner
 from agent.rag import NotesIndex
 from agent.skills import SkillLibrary, register_skill_tool
 from agent.tools import build_registry
@@ -53,6 +54,18 @@ def main() -> int:
     if skills:
         register_skill_tool(registry, skills)
     rules = load_prompt("rules.md")
+    planner = (
+        Planner(
+            llm,
+            settings.model_cheap,
+            load_prompt("planner.md"),
+            tool_names=registry.names(),
+            skill_index={s.name: s.description for s in skills.skills.values()} if skills else {},
+            watchlist_symbols=lambda: [e["symbol"] for e in memory.watchlist()],
+        )
+        if settings.planner_enabled
+        else None
+    )
     renderer = Renderer()
     trace = TraceWriter(settings.traces_dir)
     agent = Agent(
@@ -71,6 +84,7 @@ def main() -> int:
         tool_result_max_chars=settings.tool_result_max_chars,
         history_turns=settings.history_turns,
         listeners=[trace, renderer],
+        planner=planner,
     )
     banner = (
         f"[bold]Shirabe[/] · default market {market.default_market} · "

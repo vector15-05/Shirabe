@@ -19,6 +19,7 @@ COMMANDS = {
     "/notes": "recent notes; /notes TICKER, or /notes <question> to search by meaning",
     "/reindex": "re-embed all notes and theses (after changing MODEL_EMBED)",
     "/prefs": "your saved preferences",
+    "/plan": "the plan drafted for your last question",
     "/usage": "token usage for this session, per model",
     "/clear": "forget the conversation history",
     "/quit": "exit (also Ctrl+D)",
@@ -57,6 +58,21 @@ def handle_command(
             console.print(usage_table(agent.session_usage))
         else:
             console.print("[dim]No LLM calls yet this session.[/]")
+    elif cmd == "/plan":
+        plan = agent.last_plan
+        if agent.planner is None:
+            console.print("[dim]Planning is off (PLANNER_ENABLED=false).[/]")
+        elif plan is None:
+            console.print(
+                "[dim]No plan for the last question (none needed, or planning failed).[/]"
+            )
+        else:
+            lines = [f"  {i}. {s}" for i, s in enumerate(plan.steps, 1)] or ["  (no tool steps)"]
+            if plan.skill:
+                lines.append(f"  skill: {plan.skill}")
+            if plan.tickers:
+                lines.append(f"  tickers: {', '.join(plan.tickers)}")
+            console.print("[bold]Last plan[/]\n" + "\n".join(lines))
     elif cmd == "/clear":
         agent.clear_history()
         console.print("[dim]History cleared.[/]")

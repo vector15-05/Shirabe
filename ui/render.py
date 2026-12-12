@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from rich.console import Console
 from rich.markdown import Markdown
+from rich.markup import escape
 from rich.status import Status
 from rich.table import Table
 
@@ -23,6 +24,13 @@ def short_args(args: dict, limit: int = 48) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
+def plan_summary(plan: dict, limit: int = 160) -> str:
+    text = " → ".join(plan["steps"]) or "(no tool steps)"
+    if plan.get("skill"):
+        text += f"  [skill: {plan['skill']}]"
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
 def fmt_tokens(n: int) -> str:
     return f"{n / 1000:.1f}k" if n >= 1000 else str(n)
 
@@ -37,6 +45,11 @@ class Renderer:
     def __call__(self, event: ev.Event) -> None:
         match event:
             case ev.TurnStarted():
+                self._spin("planning…")
+            case ev.PlanCreated(plan=plan):
+                self._stop()
+                if plan and (plan["steps"] or plan["skill"]):
+                    self.console.print(f"  [dim]◆ plan: {escape(plan_summary(plan))}[/]")
                 self._spin("thinking…")
             case ev.ToolStarted(name=name, args=args):
                 self._spin(f"{name}({short_args(args)})…")
@@ -76,20 +89,22 @@ class Renderer:
         self.console.print("[yellow]Cancelled.[/] (this turn was not saved to history)")
 
     def _tool_line(self, e: ev.ToolFinished) -> None:
-        call = f"{e.name}({short_args(e.args)})"
+        call = escape(f"{e.name}({short_args(e.args)})")
         secs = f"{e.duration_ms / 1000:.1f}s"
         if e.ok:
             extra = " [yellow](truncated)[/]" if e.truncated else ""
             self.console.print(f"  [green]✓[/] {call} [dim]{secs}[/]{extra}")
         else:
-            err = str(e.result.get("error", "failed"))
+            err = escape(str(e.result.get("error", "failed")))
             self.console.print(f"  [red]✗[/] {call} [dim]{err}[/]")
 
     @staticmethod
     def _footer(e: ev.AnswerReady) -> str:
         tokens = sum(u.total_tokens for u in e.usage.values())
         calls = sum(u.calls for u in e.usage.values())
-        return f"{e.steps} steps · {calls} LLM calls · {fmt_tokens(tokens)} tokens"
+        step_word = "step" if e.steps == 1 else "steps"
+        call_word = "LLM call" if calls == 1 else "LLM calls"
+        return f"{e.steps} {step_word} · {calls} {call_word} · {fmt_tokens(tokens)} tokens"
 
 
 def usage_table(usage: dict[str, Usage]) -> Table:

@@ -71,3 +71,14 @@ def test_helpers():
     assert fmt_tokens(999) == "999" and fmt_tokens(4120) == "4.1k"
     t = usage_table({"a": Usage("a", 1, 2, 3, 1), "b": Usage("b", 10, 0, 0, 2)})
     assert t.row_count == 3  # two models + total
+
+
+def test_brackets_in_tool_output_are_not_eaten_as_markup():
+    from agent import events as ev
+
+    console = Console(record=True, width=100, force_terminal=False)
+    r = Renderer(console)
+    r(ev.ToolFinished("get_quote", {"ticker": "[X]"}, False, 5, 10, False, {"error": "bad [red]"}))
+    r._stop()
+    out = console.export_text()
+    assert "get_quote([X])" in out and "bad [red]" in out
