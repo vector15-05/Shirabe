@@ -1,0 +1,38 @@
+# Retrieval eval for search_notes: a small corpus of realistic notes and queries
+# labelled with the notes that should come back. Queries with `relevant: []` are
+# negatives: nothing should clear the minimum score.
+
+notes:
+  - {id: tcs-q3, ticker: TCS.NS, text: "Q3: operating margin expanded 80bps on pricing; deal TCV strong at $10bn"}
+  - {id: infy-guidance, ticker: INFY.NS, text: "Infosys cut FY revenue guidance to 3-4%; discretionary spend still weak in BFSI"}
+  - {id: hdfc-deposits, ticker: HDFCBANK.NS, text: "Deposit growth lagging loan growth after the merger; watch the credit-deposit ratio"}
+  - {id: hdfc-thesis, ticker: HDFCBANK.NS, text: "Thesis: best-in-class retail franchise; merger drag is temporary"}
+  - {id: rate-cuts-nim, text: "Rate cuts compress NIMs for banks with mostly floating-rate loan books"}
+  - {id: aapl-services, ticker: AAPL, text: "Services revenue growing double digits; App Store fees under regulatory pressure in the EU"}
+  - {id: ant-metrics, ticker: ANT, text: "Watch enterprise API revenue and compute costs; gross margin is the key metric"}
+  - {id: jio-tariffs, ticker: RELIANCE.NS, text: "Jio tariff hikes should lift ARPU; retail demerger could unlock value"}
+  - {id: earnings-rule, text: "Don't add to positions just before earnings; volatility spikes around results"}
+  - {id: sbi-quality, ticker: SBIN.NS, text: "PSU bank valuations re-rated; SBI asset quality best in a decade"}
+  - {id: inr-it, text: "A weaker rupee boosts IT exporters' revenue when converted to INR"}
+  - {id: jlr-margins, ticker: TMPV.NS, text: "JLR margins depend on Range Rover mix; EV transition capex is heavy"}
+  - {id: acn-genai, ticker: ACN, text: "Accenture consulting bookings soft, but GenAI bookings growing fast"}
+  - {id: emergency-fund, text: "Keep at least 6 months of expenses in cash before investing more"}
+  - {id: monsoon-fmcg, text: "Monsoon quality drives rural FMCG demand"}
+
+queries:
+  - {q: "How were TCS margins last quarter?", relevant: [tcs-q3]}
+  - {q: "What did I think about Infosys guidance?", relevant: [infy-guidance]}
+  - {q: "HDFC Bank deposit problems", relevant: [hdfc-deposits, hdfc-thesis]}
+  - {q: "impact of interest rate cuts on bank profitability", relevant: [rate-cuts-nim]}
+  - {q: "Apple services and app store regulation", relevant: [aapl-services]}
+  - {q: "what matters most for Anthropic's business", relevant: [ant-metrics]}
+  - {q: "Reliance Jio pricing", relevant: [jio-tariffs]}
+  - {q: "should I buy right before quarterly results?", relevant: [earnings-rule]}
+  - {q: "state bank asset quality", relevant: [sbi-quality]}
+  - {q: "how does a weak rupee affect IT companies", relevant: [inr-it]}
+  - {q: "Jaguar Land Rover profitability", relevant: [jlr-margins]}
+  - {q: "generative AI demand at consulting firms", relevant: [acn-genai]}
+  - {q: "emergency fund rule", relevant: [emergency-fund]}
+  - {q: "rural consumption outlook", relevant: [monsoon-fmcg]}
+  - {q: "Tesla delivery numbers", relevant: []}
+  - {q: "crypto regulation in the US", relevant: []}

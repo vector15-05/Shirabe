@@ -36,6 +36,7 @@ uv run python -m agent.market INFY
 uv run python -m evals.run              # all cases, real Gemini calls, frozen market data
 uv run python -m evals.run --tag memory # a subset
 uv run python -m evals.record           # re-record the market snapshot (no API key)
+uv run python -m evals.retrieval        # notes search quality: recall@3, MRR (2 embedding calls)
 ```
 
 Cases live in `evals/cases.yaml`. Each run is checked in code (tools called, symbols
