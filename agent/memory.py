@@ -63,6 +63,20 @@ MIGRATIONS: list[str] = [
     ALTER TABLE watchlist ADD COLUMN thesis_embedding BLOB;
     ALTER TABLE watchlist ADD COLUMN thesis_embed_tag TEXT;
     """,
+    # 3: daily API usage per model (day = Pacific date, when Gemini quotas reset)
+    """
+    CREATE TABLE usage_daily (
+        day             TEXT NOT NULL,
+        model           TEXT NOT NULL,
+        kind            TEXT NOT NULL CHECK (kind IN ('generate', 'embed')),
+        requests        INTEGER NOT NULL DEFAULT 0,
+        input_tokens    INTEGER NOT NULL DEFAULT 0,
+        output_tokens   INTEGER NOT NULL DEFAULT 0,
+        thinking_tokens INTEGER NOT NULL DEFAULT 0,
+        items           INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (day, model, kind)
+    );
+    """,
 ]
 
 
@@ -337,6 +351,37 @@ class Memory:
             self.conn.execute(
                 "UPDATE watchlist SET thesis_embedding = NULL, thesis_embed_tag = NULL"
             )
+
+    # --- API usage ----------------------------------------------------------------------------
+
+    def record_usage(
+        self,
+        day: str,
+        model: str,
+        kind: str,
+        requests: int = 1,
+        input_tokens: int = 0,
+        output_tokens: int = 0,
+        thinking_tokens: int = 0,
+        items: int = 0,
+    ) -> None:
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO usage_daily VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(day, model, kind) DO UPDATE SET "
+                "requests = requests + excluded.requests, "
+                "input_tokens = input_tokens + excluded.input_tokens, "
+                "output_tokens = output_tokens + excluded.output_tokens, "
+                "thinking_tokens = thinking_tokens + excluded.thinking_tokens, "
+                "items = items + excluded.items",
+                (day, model, kind, requests, input_tokens, output_tokens, thinking_tokens, items),
+            )
+
+    def usage_for_day(self, day: str) -> list[dict]:
+        rows = self.conn.execute(
+            "SELECT * FROM usage_daily WHERE day = ? ORDER BY kind, model", (day,)
+        )
+        return [dict(r) for r in rows]
 
     # --- cache --------------------------------------------------------------------------------
 

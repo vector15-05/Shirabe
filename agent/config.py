@@ -38,6 +38,7 @@ class Settings:
     data_dir: Path
     llm_max_rpm: int | None = None
     system_prompt_max_chars: int = 7000
+    daily_limits: dict[str, int] | None = None  # model -> requests/day, for /usage
 
     @property
     def db_path(self) -> Path:
@@ -85,6 +86,20 @@ def _bool(env: dict[str, str], key: str, default: bool) -> bool:
     raise ConfigError(f"{key} must be true/false, got {raw!r}")
 
 
+def _limits(raw: str) -> dict[str, int]:
+    """'model-a=250, model-b=1000' -> {"model-a": 250, "model-b": 1000}."""
+    out: dict[str, int] = {}
+    for item in raw.split(","):
+        item = item.strip()
+        if not item:
+            continue
+        model, sep, value = item.partition("=")
+        if not sep or not model.strip() or not value.strip().isdigit():
+            raise ConfigError(f"DAILY_LIMITS entries must look like model=123, got {item!r}")
+        out[model.strip()] = int(value)
+    return out
+
+
 def load_settings(env_file: Path | str | None = None, use_os_env: bool = True) -> Settings:
     """Build Settings from a .env file, overridden by real environment variables.
 
@@ -123,4 +138,5 @@ def load_settings(env_file: Path | str | None = None, use_os_env: bool = True) -
         data_dir=data_dir,
         llm_max_rpm=_int(env, "LLM_MAX_RPM", 0, minimum=0) or None,
         system_prompt_max_chars=_int(env, "SYSTEM_PROMPT_MAX_CHARS", 7000, minimum=2000),
+        daily_limits=_limits(env.get("DAILY_LIMITS", "")),
     )

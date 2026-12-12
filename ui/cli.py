@@ -11,7 +11,15 @@ from agent.harness import Agent
 from agent.llm import LLMError
 from agent.memory import Memory
 from agent.rag import NotesIndex
-from ui.render import Renderer, notes_table, prefs_table, usage_table, watchlist_table
+from ui.render import (
+    Renderer,
+    notes_table,
+    prefs_table,
+    prompt_table,
+    today_table,
+    usage_table,
+    watchlist_table,
+)
 
 COMMANDS = {
     "/help": "show this help",
@@ -42,6 +50,8 @@ def handle_command(
     console: Console,
     memory: Memory | None = None,
     index: NotesIndex | None = None,
+    usage_today: Callable[[], list[dict]] | None = None,
+    limits: dict[str, int] | None = None,
 ) -> bool:
     """Run a slash command. Returns False when the CLI should exit.
 
@@ -58,6 +68,10 @@ def handle_command(
             console.print(usage_table(agent.session_usage))
         else:
             console.print("[dim]No LLM calls yet this session.[/]")
+        if usage_today is not None:
+            console.print(today_table(usage_today(), limits))
+        if agent.last_prompt is not None and agent.last_prompt.parts:
+            console.print(prompt_table(agent.last_prompt.parts, agent.last_prompt.chars))
     elif cmd == "/plan":
         plan = agent.last_plan
         if agent.planner is None:
@@ -141,6 +155,8 @@ def run_cli(
     banner: str,
     memory: Memory | None = None,
     index: NotesIndex | None = None,
+    usage_today: Callable[[], list[dict]] | None = None,
+    limits: dict[str, int] | None = None,
 ) -> None:
     from prompt_toolkit import PromptSession
     from prompt_toolkit.history import FileHistory
@@ -164,7 +180,7 @@ def run_cli(
         if not text:
             continue
         if text.startswith("/"):
-            if not handle_command(text, agent, console, memory, index):
+            if not handle_command(text, agent, console, memory, index, usage_today, limits):
                 break
             continue
         try:

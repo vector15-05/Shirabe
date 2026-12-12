@@ -137,6 +137,56 @@ def usage_table(usage: dict[str, Usage]) -> Table:
     return t
 
 
+def today_table(rows: list[dict], limits: dict[str, int] | None = None) -> Table | str:
+    """Requests today (Pacific day) per model, against optional daily limits."""
+    if not rows:
+        return "[dim]No API requests recorded today (quota day resets 13:30 IST).[/]"
+    limits = limits or {}
+    t = Table(title="Today (quota day resets 13:30 IST)", title_justify="left")
+    for col in ("model", "kind", "requests", "daily limit", "left", "tokens / texts"):
+        t.add_column(col, justify="left" if col in ("model", "kind") else "right")
+    for r in rows:
+        limit = limits.get(r["model"])
+        left = ""
+        if limit:
+            remaining = limit - r["requests"]
+            color = (
+                "red"
+                if remaining <= limit * 0.1
+                else "yellow"
+                if remaining <= limit * 0.3
+                else "green"
+            )
+            left = f"[{color}]{max(remaining, 0):,}[/]"
+        if r["kind"] == "embed":
+            amount = f"{r['items']:,} texts"
+        else:
+            amount = f"{r['input_tokens'] + r['output_tokens'] + r['thinking_tokens']:,}"
+        t.add_row(
+            r["model"], r["kind"], f"{r['requests']:,}", f"{limit:,}" if limit else "", left, amount
+        )
+    return t
+
+
+def prompt_table(parts: list, total_chars: int) -> Table:
+    """Size of each system-prompt part last turn (parts: PartReport objects)."""
+    t = Table(
+        title=f"Last system prompt: {total_chars:,} chars (~{total_chars // 4:,} tokens)",
+        title_justify="left",
+    )
+    for col in ("part", "chars", "budget", "trimmed"):
+        t.add_column(col, justify="left" if col == "part" else "right")
+    for p in parts:
+        if p.dropped:
+            state = "[yellow]dropped[/]"
+        elif p.trimmed:
+            state = f"[yellow]level {p.level}/{p.levels - 1}[/]"
+        else:
+            state = ""
+        t.add_row(p.name, f"{p.chars:,}", f"{p.budget:,}", state)
+    return t
+
+
 def _clip(text: str | None, limit: int) -> str:
     if not text:
         return ""

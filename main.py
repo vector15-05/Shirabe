@@ -18,6 +18,7 @@ from agent.rag import NotesIndex
 from agent.skills import SkillLibrary, register_skill_tool
 from agent.tools import build_registry
 from agent.trace import TraceWriter
+from agent.usage import MeteredClient
 from ui.cli import run_cli
 from ui.render import Renderer
 
@@ -42,7 +43,7 @@ def main() -> int:
     # a saved preference overrides DEFAULT_MARKET from .env
     default_market = memory.prefs().get("default_market", settings.default_market)
     market = MarketData(default_market=default_market, cache=memory)
-    llm = GeminiClient(settings.gemini_api_key, max_rpm=settings.llm_max_rpm)
+    llm = MeteredClient(GeminiClient(settings.gemini_api_key, max_rpm=settings.llm_max_rpm), memory)
     index = (
         NotesIndex(memory, llm, settings.model_embed, settings.embed_dim)
         if settings.rag_enabled
@@ -92,7 +93,16 @@ def main() -> int:
         f"{settings.model_main} · /help for commands\n"
         "[dim]Analysis only, not financial advice.[/]"
     )
-    run_cli(agent, renderer, settings.data_dir / "cli_history", banner, memory, index)
+    run_cli(
+        agent,
+        renderer,
+        settings.data_dir / "cli_history",
+        banner,
+        memory,
+        index,
+        usage_today=llm.today,
+        limits=settings.daily_limits,
+    )
     return 0
 
 
