@@ -124,6 +124,8 @@ def test_slash_commands_and_quit(tmp_path):
             await app.workers.wait_for_complete()
             await pilot.pause()
             assert "/watchlist" in log_text(app) and "/trace" in log_text(app)
+            assert "Ctrl+C cancels" not in log_text(app)
+            assert "can't be cancelled" in log_text(app)
 
             app.query_one("#prompt", Input).value = "/watchlist"
             await pilot.press("enter")

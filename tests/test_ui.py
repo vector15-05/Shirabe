@@ -58,6 +58,7 @@ def test_commands():
     handle_command("/help", agent, console)
     out = console.export_text()
     assert "Session usage" in out and "History cleared" in out and "Unknown command" in out
+    assert "Ctrl+C cancels a running answer." in out
     assert agent.history == []
     assert handle_command("/quit", agent, console) is False
     assert handle_command("/EXIT now", agent, console) is False

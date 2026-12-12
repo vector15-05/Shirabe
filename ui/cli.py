@@ -43,7 +43,12 @@ HELP_TEXT = (
     "  [cyan]Add TCS to my watchlist: steady compounder, AI deals should lift growth[/]\n"
     "  [cyan]Remember my horizon is long and risk tolerance medium[/]\n\n"
     + "\n".join(f"  [bold]{c}[/]  {d}" for c, d in COMMANDS.items())
-    + "\n\nCtrl+C cancels a running answer."
+    + "\n"
+)
+CLI_HELP_FOOTER = "\nCtrl+C cancels a running answer."
+TUI_HELP_FOOTER = (
+    "\nCtrl+R refreshes prices, Ctrl+L clears the chat, Ctrl+B toggles the sidebar, "
+    "Ctrl+Q quits. A running answer can't be cancelled; wait for it to finish."
 )
 
 
@@ -56,6 +61,7 @@ def handle_command(
     usage_today: Callable[[], list[dict]] | None = None,
     limits: dict[str, int] | None = None,
     trace_path: Path | None = None,
+    help_footer: str = CLI_HELP_FOOTER,
 ) -> bool:
     """Run a slash command. Returns False when the CLI should exit.
 
@@ -66,7 +72,7 @@ def handle_command(
     if cmd in ("/quit", "/exit"):
         return False
     if cmd == "/help":
-        console.print(HELP_TEXT)
+        console.print(HELP_TEXT + help_footer)
     elif cmd == "/usage":
         if agent.session_usage:
             console.print(usage_table(agent.session_usage))

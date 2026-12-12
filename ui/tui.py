@@ -20,7 +20,7 @@ from textual.widgets import DataTable, Footer, Input, RichLog, Static
 
 from agent import events as ev
 from agent.app import ShirabeApp
-from ui.cli import handle_command
+from ui.cli import TUI_HELP_FOOTER, handle_command
 from ui.logo import logo_text
 from ui.render import fmt_tokens, plan_summary, short_args
 
@@ -188,6 +188,7 @@ class ShirabeTUI(App):
                 usage_today=self.shirabe.usage_today,
                 limits=self.shirabe.settings.daily_limits,
                 trace_path=self.shirabe.trace.path,
+                help_footer=TUI_HELP_FOOTER,
             )
         finally:
             self._set_busy(False)
