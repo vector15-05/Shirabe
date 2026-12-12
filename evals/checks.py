@@ -161,6 +161,22 @@ def run_checks(
             CheckResult("numbers grounded", not bad, f"not in any tool result: {bad[:8]}")
         )
 
+    if "skill_loaded" in expect:
+        want = expect["skill_loaded"]
+        loaded = [e.args.get("name") for e in finished if e.name == "load_skill" and e.ok]
+        results.append(CheckResult(f"loaded skill {want}", want in loaded, f"loaded: {loaded}"))
+
+    if "plan_skill" in expect:
+        plan = next((e.plan for e in events if isinstance(e, ev.PlanCreated)), None)
+        got = plan.get("skill") if plan else None
+        results.append(
+            CheckResult(
+                f"plan suggests {expect['plan_skill']}",
+                got == expect["plan_skill"],
+                f"plan skill: {got}",
+            )  # fmt: skip
+        )
+
     for want in expect.get("watchlist_has", []):
         entry = memory.get_watch(want["symbol"])
         ok = entry is not None

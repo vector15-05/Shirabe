@@ -167,6 +167,13 @@ def test_load_cases_filters_and_case_schema():
         "add-to-watchlist",
         "no-unwanted-writes",
         "notes-recall",
+        "thesis-check",
+        "weekly-recap",
+    }
+    assert {c["id"] for c in load_cases(tag="skills")} == {
+        "explain-move",
+        "thesis-check",
+        "weekly-recap",
     }
     assert [c["id"] for c in load_cases(case_id="quote-nse")] == ["quote-nse"]
     for c in cases:
@@ -234,3 +241,83 @@ def test_notes_recall_case_uses_index():
     assert r.passed, [c for c in r.checks if not c.ok]
     assert "80bps on pricing" in r.answer
     assert any(e["task"] == "query" for e in llm.embed_requests)
+
+
+# --- skills + planner cases, scripted end to end on the snapshot -----------------------------
+
+
+def plan_reply(skill, steps=("step",)):
+    return FakeLLM.reply(json.dumps({"steps": list(steps), "tickers": [], "skill": skill}), "cheap")
+
+
+def run_skill_case(case_id, skill, calls, answer):
+    from agent.skills import SkillLibrary
+
+    script = [plan_reply(skill), FakeLLM.call(("load_skill", {"name": skill}))]
+    script += [FakeLLM.call(*step) for step in calls] + [FakeLLM.reply(answer)]
+    llm = FakeLLM(script)
+    return run_case(
+        case(case_id),
+        llm,
+        "fake",
+        embed_model="fake-embed",
+        embed_dim=128,
+        skills=SkillLibrary(),
+        planner_model="cheap",
+    )
+
+
+def test_explain_move_case_offline():
+    r = run_skill_case(
+        "explain-move",
+        "explain-move",
+        [
+            [("search_ticker", {"query": "Anthropic"})],
+            [
+                ("get_quote", {"ticker": "ANT"}),
+                ("price_stats", {"ticker": "ANT"}),
+                ("get_news", {"ticker": "ANT"}),
+            ],
+        ],
+        "Possible reasons from headlines are listed above. Not financial advice.",
+    )
+    assert r.passed, [c for c in r.checks if not c.ok]
+    assert r.plan["skill"] == "explain-move" and r.snapshot_misses == []
+
+
+def test_thesis_check_case_offline():
+    r = run_skill_case(
+        "thesis-check",
+        "thesis-check",
+        [
+            [
+                ("get_watchlist", {"ticker": "HDFCBANK"}),
+                ("search_notes", {"query": "deposit growth", "ticker": "HDFCBANK"}),
+            ],
+            [("get_fundamentals", {"ticker": "HDFCBANK"})],
+        ],
+        "Overall your thesis partly holds; the deposit claim is unclear. Not financial advice.",
+    )
+    assert r.passed, [c for c in r.checks if not c.ok]
+    assert r.snapshot_misses == []
+
+
+def test_weekly_recap_case_offline():
+    r = run_skill_case(
+        "weekly-recap",
+        "weekly-recap",
+        [
+            [("get_watchlist", {"with_prices": True})],
+            [("compare_returns", {"tickers": ["TCS.NS", "INFY.NS", "AAPL"], "period": "1w"})],
+            [("get_news", {"ticker": "TCS", "limit": 3})],
+        ],
+        "Your watchlist week is summarized in the table. Not financial advice.",
+    )
+    assert r.passed, [c for c in r.checks if not c.ok]
+    assert r.snapshot_misses == []
+
+
+def test_wrong_skill_fails_skill_checks():
+    r = run_skill_case("explain-move", "compare-stocks", [], "Not financial advice.")
+    failed = {c.name for c in r.checks if not c.ok}
+    assert {"loaded skill explain-move", "plan suggests explain-move"} <= failed

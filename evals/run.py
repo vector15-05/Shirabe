@@ -28,6 +28,7 @@ from agent.llm import LLMClient
 from agent.market import IST, MarketData
 from agent.memory import Memory
 from agent.memory_tools import register_memory_tools
+from agent.planner import Planner
 from agent.rag import NotesIndex
 from agent.skills import SkillLibrary, register_skill_tool
 from agent.tools import build_registry
@@ -55,6 +56,7 @@ class CaseResult:
     tools: list[str]
     seconds: float
     snapshot_misses: list[str] = field(default_factory=list)
+    plan: dict | None = None
     error: str | None = None
     quota_exhausted: bool = False
 
@@ -86,6 +88,7 @@ def run_case(
     embed_model: str | None = None,
     embed_dim: int = 768,
     skills: SkillLibrary | None = None,
+    planner_model: str | None = None,
 ) -> CaseResult:
     snap = SnapshotFetcher(fixture)
     frozen = snap.recorded_at.astimezone(IST)
@@ -116,6 +119,16 @@ def run_case(
         memory.add_note(n["text"], symbol=symbol)
 
     rules = rules if rules is not None else load_prompt("rules.md")
+    planner = None
+    if planner_model:
+        planner = Planner(
+            llm,
+            planner_model,
+            load_prompt("planner.md"),
+            tool_names=reg.names(),
+            skill_index={s.name: s.description for s in skills.skills.values()} if skills else {},
+            watchlist_symbols=lambda: [e["symbol"] for e in memory.watchlist()],
+        )
     events: list = []
     agent = Agent(
         llm,
@@ -131,6 +144,7 @@ def run_case(
         ),
         max_steps=max_steps,
         listeners=[events.append],
+        planner=planner,
     )
     start = time.perf_counter()
     answer = agent.run_turn(case["input"])
@@ -156,6 +170,7 @@ def run_case(
         snapshot_misses=snap.misses,
         error=err.message if err else None,
         quota_exhausted=bool(err and err.quota_exhausted),
+        plan=next((e.plan for e in events if type(e).__name__ == "PlanCreated"), None),
     )
 
 
@@ -171,6 +186,7 @@ def run_all(
     embed_model: str | None = None,
     embed_dim: int = 768,
     skills: SkillLibrary | None = None,
+    planner_model: str | None = None,
 ) -> list[CaseResult]:
     results: list[CaseResult] = []
     queue = [c for _ in range(repeat) for c in cases]
@@ -178,7 +194,14 @@ def run_all(
         if i:
             sleep(delay)  # spread requests out for the free tier's per-minute limit
         r = run_case(
-            case, llm, model, fixture, embed_model=embed_model, embed_dim=embed_dim, skills=skills
+            case,
+            llm,
+            model,
+            fixture,
+            embed_model=embed_model,
+            embed_dim=embed_dim,
+            skills=skills,
+            planner_model=planner_model,
         )
         results.append(r)
         if on_result:
@@ -294,6 +317,7 @@ def main(argv: list[str] | None = None) -> int:
         embed_model=embed_model,
         embed_dim=settings.embed_dim,
         skills=SkillLibrary() if settings.skills_enabled else None,
+        planner_model=settings.model_cheap if settings.planner_enabled else None,
     )
     s = summary(results)
     t = Table(title="Summary", title_justify="left")

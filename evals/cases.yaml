@@ -9,6 +9,7 @@
 #   answer_contains (all) / answer_contains_any (one of): case-insensitive phrases
 #   numbers_grounded: every number in the answer must appear in a tool result (default true)
 #   watchlist_has: [{symbol, thesis_contains}] checked in memory after the turn
+#   skill_loaded: skill the agent must load_skill; plan_skill: skill the planner must suggest
 
 - id: quote-nse
   tags: [market]
@@ -35,7 +36,8 @@
   expect:
     tools_called: [compare_returns]
     symbols: [INFY.NS, TCS.NS]
-    max_steps: 6
+    skill_loaded: compare-stocks
+    max_steps: 7
     answer_contains_any: ["ADR", "also listed", "US listing", "NYSE"]
 
 - id: unknown-ticker
@@ -80,3 +82,44 @@
     tools_called: [search_notes]
     max_steps: 4
     answer_contains_any: ["80", "pricing"]
+
+- id: explain-move
+  tags: [skills]
+  input: "Why did Anthropic stock move on its last trading day?"
+  expect:
+    skill_loaded: explain-move
+    plan_skill: explain-move
+    tools_called: [get_news, price_stats]
+    symbols: [ANT]
+    max_steps: 7
+    answer_contains_any: ["possible", "reported", "may", "no clear"]
+
+- id: thesis-check
+  tags: [skills, memory]
+  setup:
+    watchlist:
+      - {ticker: HDFCBANK, thesis: "Best-in-class retail franchise; merger drag is temporary and deposit growth will recover"}
+    notes:
+      - {ticker: HDFCBANK, text: "Watch the credit-deposit ratio; it should come down through FY27"}
+  input: "Is my HDFC Bank thesis still valid?"
+  expect:
+    skill_loaded: thesis-check
+    plan_skill: thesis-check
+    tools_called: [get_fundamentals]
+    tools_not_called: [add_to_watchlist, save_note]
+    max_steps: 8
+    answer_contains_any: ["holds", "pressure", "weaken", "supported", "unclear"]
+
+- id: weekly-recap
+  tags: [skills, memory]
+  setup:
+    watchlist:
+      - {ticker: TCS, thesis: "AI services deals lift growth"}
+      - {ticker: INFY.NS, thesis: "Cheaper than TCS on P/E"}
+      - {ticker: AAPL, thesis: "Services growth"}
+  input: "Give me my weekly recap"
+  expect:
+    skill_loaded: weekly-recap
+    plan_skill: weekly-recap
+    tools_called: [get_watchlist, compare_returns]
+    max_steps: 8
