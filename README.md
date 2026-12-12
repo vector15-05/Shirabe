@@ -6,13 +6,20 @@ Built on Google Gemini (free tier) with a hand-written agent harness. No agent f
 
 > Analysis only. Not financial advice. It never places trades.
 
-## Features
+![Shirabe terminal UI](docs/tui.png)
 
-- Quotes, returns, volatility, drawdowns and benchmark comparisons for NSE, BSE and US stocks and indices
-- Company-name lookup, with INR equivalents shown next to USD prices
-- A watchlist with a thesis per stock, plus preferences and notes, stored locally in SQLite
-- Semantic search over your notes
-- Playbooks for explaining a move, comparing stocks, checking a thesis and a weekly recap
+## What it can do
+
+- **Look up stocks and indices:** prices and day change for NSE, BSE and US listings. Company names work ("What is Anthropic trading at?"), and dual listings such as the Infosys ADR are pointed out. US prices also show their rupee value, e.g. `$121.64 (≈ ₹11,281.62)`.
+- **Analyse performance:** returns from 1 day to 5 years, volatility, drawdowns, 50/200-day moving averages, and performance against the market and sector index. Fundamentals: P/E, P/B, margins, ROE, debt, dividend yield, 52-week range.
+- **Compare stocks:** 2 to 5 side by side, across markets too, with currency-converted returns ("Compare HDFC Bank, ICICI Bank and SBI over 6 months").
+- **Explain moves:** separates market and sector moves from stock-specific ones, and gives possible reasons from recent headlines with sources and dates.
+- **Remember things:** a watchlist with your thesis per stock (old theses are kept), preferences (risk tolerance, horizon, sectors, default market) and research notes. It saves only when you ask.
+- **Search your notes by meaning:** "What did I say about bank margins?"
+- **Run playbooks:** explain a move, compare stocks, check whether a thesis still holds (each claim marked supported, weakened or unclear), and a weekly watchlist recap.
+- **Show its work:** every number comes from a tool, and missing data is reported as missing. `/plan`, `/trace` and `/usage` show the plan, each step, and token and quota use.
+
+It does not trade, give buy or sell advice, or show real-time ticks (prices are delayed about 15 minutes).
 
 ## How it's built
 
