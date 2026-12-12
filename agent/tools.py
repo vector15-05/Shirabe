@@ -121,8 +121,8 @@ def clean_schema(schema: dict) -> dict:
 
 # --- argument models -------------------------------------------------------------------
 
-TICKER_DESC = "Symbol, e.g. INFY, INFY.NS, TCS.BO, AAPL, ^NSEI"
-MARKET_DESC = "Force IN (NSE) or US when a bare symbol is listed in both"
+TICKER_DESC = "e.g. INFY, INFY.NS, TCS.BO, AAPL, ^NSEI"
+MARKET_DESC = "IN or US, if listed in both"
 
 
 class TickerArgs(BaseModel):

@@ -7,16 +7,19 @@ write tools only when the user asks. Every call shows up as a line in the CLI.
 from __future__ import annotations
 
 import contextlib
+import re
 from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from agent.llm import LLMError
 from agent.market import MarketData, MarketDataError, _normalize
 from agent.memory import PREFERENCES, Memory
+from agent.rag import NotesIndex
 from agent.tools import MARKET_DESC, TICKER_DESC, Market, Registry, Tool
 
 WATCHLIST_THESIS_CHARS = 300  # per entry in get_watchlist's list view
-NOTE_TEXT_CHARS = 600  # per note in get_notes
+NOTE_TEXT_CHARS = 600  # per note in search_notes
 MAX_PRICED_ENTRIES = 15  # quotes fetched by get_watchlist(with_prices=True)
 
 
@@ -60,10 +63,21 @@ class SaveNoteArgs(BaseModel):
     market: Market | None = Field(default=None, description=MARKET_DESC)
 
 
-class GetNotesArgs(BaseModel):
-    ticker: str | None = Field(default=None, max_length=25, description="Only notes on this")
-    query: str | None = Field(default=None, max_length=100, description="Words to match")
-    limit: int = Field(default=5, ge=1, le=10)
+class SearchNotesArgs(BaseModel):
+    query: str | None = Field(
+        default=None, max_length=200, description="What to look for; omit to list recent"
+    )
+    ticker: str | None = Field(default=None, max_length=25, description="Only this stock")
+    limit: int = Field(default=3, ge=1, le=10)
+
+
+def _note_row(n: dict) -> dict:
+    return {
+        "date": _date(n["created_at"]),
+        "symbol": n["symbol"],
+        "kind": KIND_LABELS.get(n["kind"], n["kind"]),
+        "text": _clip(n["text"], NOTE_TEXT_CHARS),
+    }
 
 
 def _date(ts: str | None) -> str | None:
@@ -76,7 +90,50 @@ def _clip(text: str | None, limit: int) -> str | None:
     return text[: limit - 1].rstrip() + "…"
 
 
-def register_memory_tools(reg: Registry, md: MarketData, memory: Memory) -> None:
+_STOPWORDS = {
+    "a", "about", "am", "an", "and", "any", "are", "did", "do", "for", "have", "how", "i",
+    "in", "is", "it", "me", "my", "notes", "of", "on", "said", "say", "the", "to", "was",
+    "what", "when", "which", "why", "with", "wrote",
+}  # fmt: skip
+
+KIND_LABELS = {"note": "note", "thesis": "old_thesis", "current_thesis": "current_thesis"}
+
+
+def keyword_matches(memory: Memory, query: str, symbol: str | None, limit: int) -> list[dict]:
+    """Fallback search: notes sharing the most (non-trivial) words with the query."""
+    words = {w for w in re.findall(r"[a-z0-9%]+", query.lower()) if w not in _STOPWORDS}
+    scored = []
+    for n in memory.notes(symbol=symbol, limit=500):
+        text = n["text"].lower()
+        hits = sum(1 for w in words if w in text)
+        if hits:
+            scored.append((hits, n))
+    # notes() is newest first; a stable sort on match count keeps that order for ties
+    scored.sort(key=lambda x: -x[0])
+    return [n for _, n in scored[:limit]]
+
+
+def register_memory_tools(
+    reg: Registry, md: MarketData, memory: Memory, index: NotesIndex | None = None
+) -> None:
+    def index_new() -> str:
+        """Embed what was just saved, so it's searchable right away."""
+        if index is None:
+            return "keyword search only"
+        try:
+            index.index_pending()
+            return "indexed"
+        except LLMError:
+            return "pending (will be indexed on the next search)"
+
+    def symbol_for(raw: str | None) -> str | None:
+        if not raw:
+            return None
+        try:
+            return md.resolve(raw).symbol
+        except MarketDataError:
+            return _normalize(raw)[0]
+
     def watch_symbol(raw: str, market: str | None) -> str:
         """The watchlist symbol a user means: the resolved listing if that's on the list,
         else the raw (normalized) symbol, so delisted entries can still be removed."""
@@ -98,6 +155,8 @@ def register_memory_tools(reg: Registry, md: MarketData, memory: Memory) -> None
         )
         if inst.also_listed_as:
             out["also_listed_as"] = inst.also_listed_as
+        if out["action"] != "unchanged" and out.get("thesis"):
+            out["search_index"] = index_new()
         return out
 
     def remove_from_watchlist(a: RemoveWatchArgs) -> dict:
@@ -158,30 +217,43 @@ def register_memory_tools(reg: Registry, md: MarketData, memory: Memory) -> None
 
     def save_note(a: SaveNoteArgs) -> dict:
         symbol = md.resolve(a.ticker, a.market).symbol if a.ticker else None
-        return {"saved": True, **memory.add_note(a.text, symbol=symbol)}
+        out = {"saved": True, **memory.add_note(a.text, symbol=symbol)}
+        out["search_index"] = index_new()
+        return out
 
-    def get_notes(a: GetNotesArgs) -> dict:
-        symbol = None
-        if a.ticker:
+    def search_notes(a: SearchNotesArgs) -> dict:
+        symbol = symbol_for(a.ticker)
+        query = (a.query or "").strip()
+        out: dict = {}
+        if not query:
+            out["mode"] = "recent"
+            rows = [_note_row(n) for n in memory.notes(symbol=symbol, limit=a.limit)]
+        elif index is not None:
             try:
-                symbol = md.resolve(a.ticker).symbol
-            except MarketDataError:
-                symbol = _normalize(a.ticker)[0]
-        notes = memory.notes(symbol=symbol, query=a.query, limit=a.limit)
-        out: dict = {
-            "notes": [
-                {
-                    "id": n["id"],
-                    "symbol": n["symbol"],
-                    "kind": n["kind"],
-                    "date": _date(n["created_at"]),
-                    "text": _clip(n["text"], NOTE_TEXT_CHARS),
-                }
-                for n in notes
-            ]
-        }
-        if not notes:
-            out["note"] = "no matching notes"
+                hits = index.search(query, k=a.limit, symbol=symbol)
+                out["mode"] = "semantic"
+                rows = [
+                    {
+                        "date": h.date,
+                        "symbol": h.symbol,
+                        "kind": KIND_LABELS.get(h.kind, h.kind),
+                        "text": _clip(h.text, NOTE_TEXT_CHARS),
+                        "score": h.score,
+                    }
+                    for h in hits
+                ]
+            except LLMError as e:
+                out["mode"] = "keyword"
+                out["note"] = f"semantic search unavailable ({str(e)[:80]}); keyword matches"
+                rows = [_note_row(n) for n in keyword_matches(memory, query, symbol, a.limit)]
+        else:
+            out["mode"] = "keyword"
+            rows = [_note_row(n) for n in keyword_matches(memory, query, symbol, a.limit)]
+        out["results"] = rows
+        if not rows:
+            out["note"] = (
+                out.get("note", "") + ("; " if out.get("note") else "") + ("no matching notes")
+            )
         return out
 
     reg.register(
@@ -228,9 +300,10 @@ def register_memory_tools(reg: Registry, md: MarketData, memory: Memory) -> None
     )
     reg.register(
         Tool(
-            "get_notes",
-            "Read the user's saved notes and old theses, newest first, by stock and/or words.",
-            GetNotesArgs,
-            get_notes,
+            "search_notes",
+            "Search the user's own notes and theses (current and past) by meaning; or, "
+            "without a query, list recent notes. Use for anything about their views.",
+            SearchNotesArgs,
+            search_notes,
         )
     )

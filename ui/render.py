@@ -166,7 +166,7 @@ def watchlist_table(result: dict) -> Table | str:
 def notes_table(result: dict, filter_text: str = "") -> Table | str:
     if "error" in result:
         return f"[red]Error:[/] {result['error']}"
-    notes = result.get("notes", [])
+    notes = result.get("results", [])
     if not notes:
         suffix = f" for '{filter_text}'" if filter_text else ""
         return f"[dim]No notes{suffix}.[/]"
@@ -175,9 +175,17 @@ def notes_table(result: dict, filter_text: str = "") -> Table | str:
     t.add_column("date")
     t.add_column("stock")
     t.add_column("note", overflow="fold")
+    scored = any("score" in n for n in notes)
+    if scored:
+        t.add_column("match", justify="right")
+    labels = {"old_thesis": "[dim](old thesis)[/] ", "current_thesis": "[dim](thesis)[/] "}
     for n in notes:
-        label = n["text"] if n["kind"] == "note" else f"[dim](old thesis)[/] {n['text']}"
-        t.add_row(n["date"], n.get("symbol") or "", label)
+        row = [n["date"], n.get("symbol") or "", labels.get(n["kind"], "") + n["text"]]
+        if scored:
+            row.append(f"{n['score']:.2f}" if "score" in n else "")
+        t.add_row(*row)
+    if result.get("mode") == "keyword" and filter_text:
+        t.caption = result.get("note") or "keyword matches"
     return t
 
 

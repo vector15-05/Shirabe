@@ -163,7 +163,11 @@ def test_run_all_throttles_summarizes_and_saves(tmp_path):
 def test_load_cases_filters_and_case_schema():
     cases = load_cases()
     assert len({c["id"] for c in cases}) == len(cases) >= 6
-    assert {c["id"] for c in load_cases(tag="memory")} == {"add-to-watchlist", "no-unwanted-writes"}
+    assert {c["id"] for c in load_cases(tag="memory")} == {
+        "add-to-watchlist",
+        "no-unwanted-writes",
+        "notes-recall",
+    }
     assert [c["id"] for c in load_cases(case_id="quote-nse")] == ["quote-nse"]
     for c in cases:
         assert c["input"] and isinstance(c.get("expect", {}), dict)
@@ -208,3 +212,25 @@ def test_per_minute_limit_is_an_error_but_the_run_continues():
     assert [r.status for r in results] == ["error", "pass"]
     s = summary(results)
     assert s["pass_rate"] == 1.0 and s["errors"] == 1 and s["avg_steps"] == 1
+
+
+def test_notes_recall_case_uses_index():
+    llm = FakeLLM(
+        [
+            # the fake embedder only matches exact words ("margin", not "margins")
+            FakeLLM.call(("search_notes", {"query": "operating margin pricing", "ticker": "TCS"})),
+            lambda req: FakeLLM.reply(
+                "You noted: "
+                + next(
+                    r.content["results"][0]["text"]
+                    for m in req["messages"]
+                    if m.role == "tool"
+                    for r in m.tool_results
+                )
+            ),
+        ]
+    )
+    r = run_case(case("notes-recall"), llm, "fake", embed_model="fake-embed", embed_dim=128)
+    assert r.passed, [c for c in r.checks if not c.ok]
+    assert "80bps on pricing" in r.answer
+    assert any(e["task"] == "query" for e in llm.embed_requests)

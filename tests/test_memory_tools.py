@@ -49,6 +49,7 @@ def test_add_resolves_and_reports_other_listing(setup):
         "symbol": "INFY.NS",
         "thesis": "Cheaper than TCS",
         "also_listed_as": "INFY",
+        "search_index": "keyword search only",  # no index in this fixture
     }
     entry = mem.get_watch("INFY.NS")
     assert entry["name"] == "Infosys Limited" and entry["currency"] == "INR"
@@ -138,26 +139,73 @@ def test_bad_preference_values(setup):
 # --- notes ---------------------------------------------------------------------------------------
 
 
-def test_save_and_get_notes(setup, clock):
+def test_save_and_list_notes_without_index(setup, clock):
     reg, _, _ = setup
     out = run(reg, "save_note", text="Q3 margins beat", ticker="TCS")
     assert out["saved"] and out["symbol"] == "TCS.NS"
+    assert out["search_index"] == "keyword search only"
     clock.advance(hours=1)
     run(reg, "save_note", text="Rate cuts help banks")
-    assert [n["text"] for n in run(reg, "get_notes")["notes"]] == [
-        "Rate cuts help banks",
-        "Q3 margins beat",
-    ]
-    assert [n["symbol"] for n in run(reg, "get_notes", ticker="tcs")["notes"]] == ["TCS.NS"]
-    assert run(reg, "get_notes", query="banks")["notes"][0]["date"] == "2025-12-11"
-    assert run(reg, "get_notes", query="nothing")["note"] == "no matching notes"
+    recent = run(reg, "search_notes")
+    assert recent["mode"] == "recent"
+    assert [n["text"] for n in recent["results"]] == ["Rate cuts help banks", "Q3 margins beat"]
+    assert [n["symbol"] for n in run(reg, "search_notes", ticker="tcs")["results"]] == ["TCS.NS"]
+    kw = run(reg, "search_notes", query="what did I say about banks?")
+    assert kw["mode"] == "keyword" and kw["results"][0]["text"] == "Rate cuts help banks"
+    assert run(reg, "search_notes", query="nothing here")["note"] == "no matching notes"
     assert "search_ticker" in run(reg, "save_note", text="x", ticker="Anthropic")["error"]
+
+
+@pytest.fixture
+def rag_setup(clock):
+    from agent.llm import FakeLLM
+    from agent.rag import NotesIndex
+
+    mem = Memory(":memory:", now=clock)
+    md = MarketData(FakeFetcher(prices=dict(PRICES), infos=INFOS), now=clock, cache=mem)
+    fake = FakeLLM()
+    index = NotesIndex(mem, fake, "fake-embed", 128, min_score=0.1)
+    reg = build_registry(md)
+    register_memory_tools(reg, md, mem, index)
+    yield reg, mem, fake
+    mem.close()
+
+
+def test_semantic_search_over_notes_and_theses(rag_setup, clock):
+    reg, _, fake = rag_setup
+    out = run(reg, "save_note", text="TCS Q3 operating margin expanded on pricing", ticker="TCS")
+    assert out["search_index"] == "indexed"
+    run(reg, "save_note", text="Bank deposit growth is slowing")
+    run(reg, "add_to_watchlist", ticker="INFY", thesis="Deal wins should lift Infosys margin")
+    res = run(reg, "search_notes", query="what did I note about margin pricing")
+    assert res["mode"] == "semantic"
+    assert res["results"][0]["text"].startswith("TCS Q3 operating margin")
+    assert all("score" in r for r in res["results"])
+    thesis = run(reg, "search_notes", query="Infosys deal wins", ticker="INFY")
+    assert thesis["results"][0]["kind"] == "current_thesis"
+    # saves embedded immediately: 3 document calls, one per save
+    assert len([r for r in fake.embed_requests if r["task"] == "document"]) == 3
+
+
+def test_semantic_search_falls_back_to_keywords(rag_setup):
+    from agent.llm import LLMError
+
+    reg, mem, fake = rag_setup
+    fake.embed_error = LLMError("quota used up")
+    out = run(reg, "save_note", text="Rate cuts help banks")
+    assert out["saved"] and out["search_index"].startswith("pending")
+    res = run(reg, "search_notes", query="banks and rates")
+    assert res["mode"] == "keyword" and "semantic search unavailable" in res["note"]
+    assert res["results"][0]["text"] == "Rate cuts help banks"
+    fake.embed_error = None
+    assert run(reg, "search_notes", query="rate cuts banks")["mode"] == "semantic"
+    assert mem.pending_embeddings("fake-embed@128") == []  # caught up on the next search
 
 
 def test_tool_specs_are_small(setup):
     reg, _, _ = setup
     names = {s["name"] for s in reg.specs()}
-    assert {"add_to_watchlist", "get_notes", "remember_preference"} <= names
+    assert {"add_to_watchlist", "search_notes", "remember_preference"} <= names
     assert len(json.dumps(reg.specs())) < 6000  # all 12 tool specs, sent on every call
 
 

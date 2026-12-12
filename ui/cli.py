@@ -8,13 +8,16 @@ from pathlib import Path
 from rich.console import Console
 
 from agent.harness import Agent
+from agent.llm import LLMError
 from agent.memory import Memory
+from agent.rag import NotesIndex
 from ui.render import Renderer, notes_table, prefs_table, usage_table, watchlist_table
 
 COMMANDS = {
     "/help": "show this help",
     "/watchlist": "your watchlist with latest prices",
-    "/notes": "recent notes; /notes TICKER or /notes some words to filter",
+    "/notes": "recent notes; /notes TICKER, or /notes <question> to search by meaning",
+    "/reindex": "re-embed all notes and theses (after changing MODEL_EMBED)",
     "/prefs": "your saved preferences",
     "/usage": "token usage for this session, per model",
     "/clear": "forget the conversation history",
@@ -32,7 +35,13 @@ HELP_TEXT = (
 )
 
 
-def handle_command(text: str, agent: Agent, console: Console, memory: Memory | None = None) -> bool:
+def handle_command(
+    text: str,
+    agent: Agent,
+    console: Console,
+    memory: Memory | None = None,
+    index: NotesIndex | None = None,
+) -> bool:
     """Run a slash command. Returns False when the CLI should exit.
 
     /watchlist and /notes call the same tools the model uses, with no LLM call.
@@ -59,19 +68,31 @@ def handle_command(text: str, agent: Agent, console: Console, memory: Memory | N
         console.print(notes_table(_notes(agent, arg), arg))
     elif cmd == "/prefs":
         console.print(prefs_table(memory.prefs() if memory else {}))
+    elif cmd == "/reindex":
+        if index is None:
+            console.print("[dim]Semantic search is off (RAG_ENABLED=false).[/]")
+        else:
+            try:
+                with console.status("[dim]embedding notes…[/]"):
+                    n = index.reindex()
+                console.print(f"[dim]Re-embedded {n} notes and theses with {index.tag}.[/]")
+            except LLMError as e:
+                console.print(f"[red]Error:[/] {e}")
     else:
         console.print(f"[yellow]Unknown command {cmd}.[/] Try /help.")
     return True
 
 
 def _notes(agent: Agent, arg: str) -> dict:
-    """One word: notes on that ticker if any, else a word search. Several words: search."""
-    if arg and " " not in arg:
-        by_ticker = agent.registry.execute("get_notes", {"ticker": arg, "limit": 10})
-        if by_ticker.get("notes"):
+    """No argument: recent notes. One word: that ticker's notes if any, else a search.
+    Several words: search by meaning."""
+    if not arg:
+        return agent.registry.execute("search_notes", {"limit": 10})
+    if " " not in arg:
+        by_ticker = agent.registry.execute("search_notes", {"ticker": arg, "limit": 10})
+        if by_ticker.get("results"):
             return by_ticker
-    args = {"limit": 10, **({"query": arg} if arg else {})}
-    return agent.registry.execute("get_notes", args)
+    return agent.registry.execute("search_notes", {"query": arg, "limit": 5})
 
 
 def make_completer(tickers: Callable[[], Iterable[str]]):
@@ -103,6 +124,7 @@ def run_cli(
     history_file: Path,
     banner: str,
     memory: Memory | None = None,
+    index: NotesIndex | None = None,
 ) -> None:
     from prompt_toolkit import PromptSession
     from prompt_toolkit.history import FileHistory
@@ -126,7 +148,7 @@ def run_cli(
         if not text:
             continue
         if text.startswith("/"):
-            if not handle_command(text, agent, console, memory):
+            if not handle_command(text, agent, console, memory, index):
                 break
             continue
         try:

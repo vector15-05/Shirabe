@@ -28,6 +28,7 @@ from agent.llm import LLMClient
 from agent.market import IST, MarketData
 from agent.memory import Memory
 from agent.memory_tools import register_memory_tools
+from agent.rag import NotesIndex
 from agent.tools import build_registry
 from evals.checks import CheckResult, run_checks
 from evals.snapshot import SnapshotFetcher
@@ -81,6 +82,8 @@ def run_case(
     fixture: Path = FIXTURE,
     max_steps: int = 8,
     rules: str | None = None,
+    embed_model: str | None = None,
+    embed_dim: int = 768,
 ) -> CaseResult:
     snap = SnapshotFetcher(fixture)
     frozen = snap.recorded_at.astimezone(IST)
@@ -91,7 +94,8 @@ def run_case(
     memory = Memory(":memory:", now=now)
     md = MarketData(snap, now=now, cache=memory)
     reg = build_registry(md)
-    register_memory_tools(reg, md, memory)
+    index = NotesIndex(memory, llm, embed_model, embed_dim) if embed_model else None
+    register_memory_tools(reg, md, memory, index)
 
     setup = case.get("setup", {})
     for key, value in setup.get("prefs", {}).items():
@@ -155,13 +159,15 @@ def run_all(
     fixture: Path = FIXTURE,
     on_result: Callable[[CaseResult], None] | None = None,
     sleep: Callable[[float], None] = time.sleep,
+    embed_model: str | None = None,
+    embed_dim: int = 768,
 ) -> list[CaseResult]:
     results: list[CaseResult] = []
     queue = [c for _ in range(repeat) for c in cases]
     for i, case in enumerate(queue):
         if i:
             sleep(delay)  # spread requests out for the free tier's per-minute limit
-        r = run_case(case, llm, model, fixture)
+        r = run_case(case, llm, model, fixture, embed_model=embed_model, embed_dim=embed_dim)
         results.append(r)
         if on_result:
             on_result(r)
@@ -265,7 +271,17 @@ def main(argv: list[str] | None = None) -> int:
             console.print(f"     [yellow]snapshot misses:[/] {r.snapshot_misses[:3]}")
 
     llm = GeminiClient(settings.gemini_api_key, max_rpm=settings.llm_max_rpm)
-    results = run_all(cases, llm, model, args.repeat, args.delay, on_result=show)
+    embed_model = settings.model_embed if settings.rag_enabled else None
+    results = run_all(
+        cases,
+        llm,
+        model,
+        args.repeat,
+        args.delay,
+        on_result=show,
+        embed_model=embed_model,
+        embed_dim=settings.embed_dim,
+    )
     s = summary(results)
     t = Table(title="Summary", title_justify="left")
     for k in s:

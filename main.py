@@ -13,6 +13,7 @@ from agent.llm import GeminiClient
 from agent.market import IST, MarketData
 from agent.memory import Memory
 from agent.memory_tools import register_memory_tools
+from agent.rag import NotesIndex
 from agent.tools import build_registry
 from agent.trace import TraceWriter
 from ui.cli import run_cli
@@ -39,13 +40,19 @@ def main() -> int:
     # a saved preference overrides DEFAULT_MARKET from .env
     default_market = memory.prefs().get("default_market", settings.default_market)
     market = MarketData(default_market=default_market, cache=memory)
+    llm = GeminiClient(settings.gemini_api_key, max_rpm=settings.llm_max_rpm)
+    index = (
+        NotesIndex(memory, llm, settings.model_embed, settings.embed_dim)
+        if settings.rag_enabled
+        else None
+    )
     registry = build_registry(market)
-    register_memory_tools(registry, market, memory)
+    register_memory_tools(registry, market, memory, index)
     rules = load_prompt("rules.md")
     renderer = Renderer()
     trace = TraceWriter(settings.traces_dir)
     agent = Agent(
-        llm=GeminiClient(settings.gemini_api_key, max_rpm=settings.llm_max_rpm),
+        llm=llm,
         registry=registry,
         model=settings.model_main,
         system_prompt=lambda: build_system_prompt(
@@ -65,7 +72,7 @@ def main() -> int:
         f"{settings.model_main} · /help for commands\n"
         "[dim]Analysis only, not financial advice.[/]"
     )
-    run_cli(agent, renderer, settings.data_dir / "cli_history", banner, memory)
+    run_cli(agent, renderer, settings.data_dir / "cli_history", banner, memory, index)
     return 0
 
 

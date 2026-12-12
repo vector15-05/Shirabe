@@ -67,3 +67,16 @@
     symbols: [INFY.NS]
     max_steps: 6
     answer_contains_any: ["thesis", "P/E", "margin"]
+
+- id: notes-recall
+  tags: [memory, rag]
+  setup:
+    notes:
+      - {ticker: TCS.NS, text: "Q3: operating margin expanded 80bps on pricing; deal TCV strong"}
+      - {ticker: HDFCBANK, text: "Deposit growth still lagging loan growth after the merger"}
+      - {text: "Rate cuts should help banks more than IT"}
+  input: "What did I note about TCS margins?"
+  expect:
+    tools_called: [search_notes]
+    max_steps: 4
+    answer_contains_any: ["80", "pricing"]

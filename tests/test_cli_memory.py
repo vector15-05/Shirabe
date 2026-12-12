@@ -93,3 +93,27 @@ def test_completer():
     assert completions(c, "compare tc") == ["TCS.NS", "TCS"]
     assert completions(c, "compare TCS") == ["TCS.NS"]  # exact match isn't re-offered
     assert completions(c, "compare ") == []
+
+
+def test_notes_semantic_and_reindex(env):
+    from agent.llm import FakeLLM
+    from agent.memory_tools import register_memory_tools
+    from agent.rag import NotesIndex
+    from agent.tools import build_registry
+
+    _, console, mem, clock = env
+    fake = FakeLLM()
+    md = MarketData(FakeFetcher(prices=dict(PRICES), infos=INFOS), now=clock, cache=mem)
+    index = NotesIndex(mem, fake, "fake-embed", 128, min_score=0.1)
+    reg = build_registry(md)
+    register_memory_tools(reg, md, mem, index)
+    agent = Agent(FakeLLM([]), reg, "main", lambda: "S")
+    reg.execute("save_note", {"text": "TCS margin expanded on pricing", "ticker": "TCS"})
+    reg.execute("save_note", {"text": "Bank deposits slowing"})
+    handle_command("/notes margin pricing outlook", agent, console, mem, index)
+    out = text(console)
+    assert "TCS margin expanded on pricing" in out and "match" in out
+    handle_command("/reindex", agent, console, mem, index)
+    assert "Re-embedded 2 notes and theses with fake-embed@128" in text(console)
+    handle_command("/reindex", agent, console, mem, None)
+    assert "Semantic search is off" in text(console)
