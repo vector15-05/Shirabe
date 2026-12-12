@@ -3,10 +3,12 @@
     uv run python -m evals.run                    # all cases
     uv run python -m evals.run --tag memory       # one tag
     uv run python -m evals.run --case quote-nse --repeat 3
+    uv run python -m evals.run --tag skills --ablate planner,skills
+    uv run python -m evals.run --ablate all --yes # every concept switched off in turn
 
-Uses GEMINI_API_KEY and MODEL_MAIN from .env. Each case gets a fresh in-memory
-database, the snapshot in evals/fixtures/market.json, and a clock frozen at the
-snapshot time. Results go to evals/results/<timestamp>.json.
+Uses GEMINI_API_KEY and the MODEL_* names from .env. Each case gets a fresh
+in-memory database, the snapshot in evals/fixtures/market.json, and a clock
+frozen at the snapshot time. Results go to evals/results/.
 """
 
 from __future__ import annotations
@@ -22,7 +24,7 @@ from pathlib import Path
 
 import yaml
 
-from agent.context import ContextBuilder, load_prompt
+from agent.context import Budgets, ContextBuilder, load_prompt
 from agent.harness import Agent
 from agent.llm import LLMClient
 from agent.market import IST, MarketData
@@ -70,6 +72,33 @@ def not_run(case_id: str, reason: str) -> CaseResult:
     return CaseResult(case_id, "not_run", [], None, None, 0, 0, [], 0.0, error=reason)
 
 
+@dataclass(frozen=True)
+class RunConfig:
+    """Everything that varies between eval runs (and between ablation variants)."""
+
+    model: str
+    planner_model: str | None = None  # None: no planning step
+    embed_model: str | None = None  # None: notes search falls back to keywords
+    embed_dim: int = 768
+    skills: bool = False
+    memory_context: bool = True  # profile + watchlist summary in the system prompt
+    budgets: Budgets = field(default_factory=Budgets)
+    max_steps: int = 8
+    name: str = "baseline"
+
+    def describe(self) -> dict:
+        return {
+            "name": self.name,
+            "model": self.model,
+            "planner": self.planner_model,
+            "rag": self.embed_model,
+            "skills": self.skills,
+            "memory_context": self.memory_context,
+            "prompt_budget": self.budgets.total,
+            "max_steps": self.max_steps,
+        }
+
+
 def load_cases(path: Path = CASES_FILE, tag: str | None = None, case_id: str | None = None):
     cases = yaml.safe_load(path.read_text(encoding="utf-8"))
     if tag:
@@ -82,14 +111,9 @@ def load_cases(path: Path = CASES_FILE, tag: str | None = None, case_id: str | N
 def run_case(
     case: dict,
     llm: LLMClient,
-    model: str,
+    config: RunConfig,
     fixture: Path = FIXTURE,
-    max_steps: int = 8,
     rules: str | None = None,
-    embed_model: str | None = None,
-    embed_dim: int = 768,
-    skills: SkillLibrary | None = None,
-    planner_model: str | None = None,
 ) -> CaseResult:
     snap = SnapshotFetcher(fixture)
     frozen = snap.recorded_at.astimezone(IST)
@@ -100,8 +124,13 @@ def run_case(
     memory = Memory(":memory:", now=now)
     md = MarketData(snap, now=now, cache=memory)
     reg = build_registry(md)
-    index = NotesIndex(memory, llm, embed_model, embed_dim) if embed_model else None
+    index = (
+        NotesIndex(memory, llm, config.embed_model, config.embed_dim)
+        if config.embed_model
+        else None
+    )
     register_memory_tools(reg, md, memory, index)
+    skills = SkillLibrary() if config.skills else None
     if skills is not None:
         register_skill_tool(reg, skills)
 
@@ -121,10 +150,10 @@ def run_case(
 
     rules = rules if rules is not None else load_prompt("rules.md")
     planner = None
-    if planner_model:
+    if config.planner_model:
         planner = Planner(
             llm,
-            planner_model,
+            config.planner_model,
             load_prompt("planner.md"),
             tool_names=reg.names(),
             skill_index=skills.descriptions() if skills else {},
@@ -134,16 +163,17 @@ def run_case(
     agent = Agent(
         llm,
         reg,
-        model=model,
+        model=config.model,
         system_prompt=ContextBuilder(
             rules,
             now=now,
             default_market=lambda: md.default_market,
-            prefs=memory.prefs,
-            watchlist=memory.watchlist,
+            prefs=memory.prefs if config.memory_context else None,
+            watchlist=memory.watchlist if config.memory_context else None,
             skills=skills.descriptions if skills else None,
+            budgets=config.budgets,
         ),
-        max_steps=max_steps,
+        max_steps=config.max_steps,
         listeners=[events.append],
         planner=planner,
     )
@@ -179,32 +209,19 @@ def run_case(
 def run_all(
     cases: list[dict],
     llm: LLMClient,
-    model: str,
+    config: RunConfig,
     repeat: int = 1,
     delay: float = 4.0,
     fixture: Path = FIXTURE,
     on_result: Callable[[CaseResult], None] | None = None,
     sleep: Callable[[float], None] = time.sleep,
-    embed_model: str | None = None,
-    embed_dim: int = 768,
-    skills: SkillLibrary | None = None,
-    planner_model: str | None = None,
 ) -> list[CaseResult]:
     results: list[CaseResult] = []
     queue = [c for _ in range(repeat) for c in cases]
     for i, case in enumerate(queue):
         if i:
             sleep(delay)  # spread requests out for the free tier's per-minute limit
-        r = run_case(
-            case,
-            llm,
-            model,
-            fixture,
-            embed_model=embed_model,
-            embed_dim=embed_dim,
-            skills=skills,
-            planner_model=planner_model,
-        )
+        r = run_case(case, llm, config, fixture)
         results.append(r)
         if on_result:
             on_result(r)
@@ -244,12 +261,25 @@ def summary(results: list[CaseResult]) -> dict:
     }
 
 
-def save_results(results: list[CaseResult], model: str, out_dir: Path = RESULTS_DIR) -> Path:
+def base_config(settings, model: str | None = None) -> RunConfig:
+    """The full agent as configured in .env."""
+    return RunConfig(
+        model=model or settings.model_main,
+        planner_model=settings.model_cheap if settings.planner_enabled else None,
+        embed_model=settings.model_embed if settings.rag_enabled else None,
+        embed_dim=settings.embed_dim,
+        skills=settings.skills_enabled,
+        budgets=Budgets(total=settings.system_prompt_max_chars),
+        max_steps=settings.max_steps,
+    )
+
+
+def save_results(results: list[CaseResult], config: RunConfig, out_dir: Path = RESULTS_DIR) -> Path:
     out_dir.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(IST).strftime("%Y%m%d-%H%M%S")
     path = out_dir / f"{stamp}.json"
     payload = {
-        "model": model,
+        "config": config.describe(),
         "run_at": datetime.now(IST).isoformat(timespec="seconds"),
         "summary": summary(results),
         "results": [asdict(r) for r in results],
@@ -258,12 +288,39 @@ def save_results(results: list[CaseResult], model: str, out_dir: Path = RESULTS_
     return path
 
 
+MARKS = {
+    "pass": "[green]PASS [/]",
+    "fail": "[red]FAIL [/]",
+    "error": "[yellow]ERROR[/]",
+    "not_run": "[dim]SKIP [/]",
+}
+
+
+def show_result(console, r: CaseResult, prefix: str = "") -> None:
+    if r.status == "not_run":
+        console.print(f"{prefix}{MARKS['not_run']} {r.id}  [dim]{r.error}[/]")
+        return
+    console.print(
+        f"{prefix}{MARKS[r.status]} {r.id}  [dim]{r.steps} steps · {r.tokens} tokens · "
+        f"{r.seconds}s[/]"
+    )
+    if r.status == "error":
+        console.print(f"     [yellow]{r.error}[/]")
+        return
+    for c in r.checks:
+        if not c.ok:
+            console.print(f"     [red]✗[/] {c.name} [dim]{c.detail}[/]")
+    if r.snapshot_misses:
+        console.print(f"     [yellow]snapshot misses:[/] {r.snapshot_misses[:3]}")
+
+
 def main(argv: list[str] | None = None) -> int:
     from rich.console import Console
     from rich.table import Table
 
     from agent.config import ConfigError, load_settings
     from agent.llm import GeminiClient
+    from evals import ablation
 
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     p.add_argument("--tag")
@@ -271,6 +328,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--repeat", type=int, default=1)
     p.add_argument("--delay", type=float, default=4.0, help="seconds between cases")
     p.add_argument("--model", help="override MODEL_MAIN")
+    p.add_argument(
+        "--ablate",
+        help="comma-separated switches, or 'all': " + ", ".join(ablation.ABLATIONS),
+    )
+    p.add_argument("--yes", action="store_true", help="skip the request-count confirmation")
     args = p.parse_args(argv)
 
     try:
@@ -279,51 +341,50 @@ def main(argv: list[str] | None = None) -> int:
     except ConfigError as e:
         print(f"Config error: {e}", file=sys.stderr)
         return 1
-    model = args.model or settings.model_main
     cases = load_cases(tag=args.tag, case_id=args.case)
     if not cases:
         print("No matching cases.", file=sys.stderr)
         return 1
+    try:
+        names = ablation.parse_names(args.ablate) if args.ablate else []
+    except ValueError as e:
+        print(str(e), file=sys.stderr)
+        return 1
 
     console = Console()
-    console.print(f"Running {len(cases)} case(s) × {args.repeat} on {model}\n")
-
-    marks = {
-        "pass": "[green]PASS [/]",
-        "fail": "[red]FAIL [/]",
-        "error": "[yellow]ERROR[/]",
-        "not_run": "[dim]SKIP [/]",
-    }
-
-    def show(r: CaseResult) -> None:
-        if r.status == "not_run":
-            console.print(f"{marks['not_run']} {r.id}  [dim]{r.error}[/]")
-            return
-        console.print(
-            f"{marks[r.status]} {r.id}  [dim]{r.steps} steps · {r.tokens} tokens · {r.seconds}s[/]"
-        )
-        if r.status == "error":
-            console.print(f"     [yellow]{r.error}[/]")
-            return
-        for c in r.checks:
-            if not c.ok:
-                console.print(f"     [red]✗[/] {c.name} [dim]{c.detail}[/]")
-        if r.snapshot_misses:
-            console.print(f"     [yellow]snapshot misses:[/] {r.snapshot_misses[:3]}")
-
+    base = base_config(settings, args.model)
     llm = GeminiClient(settings.gemini_api_key, max_rpm=settings.llm_max_rpm)
-    embed_model = settings.model_embed if settings.rag_enabled else None
+
+    if names:
+        variants = [base] + [ablation.variant(base, n, settings) for n in names]
+        estimate = ablation.estimate_requests(len(cases) * args.repeat, variants)
+        console.print(
+            f"Ablation: {len(cases)} case(s) × {args.repeat} × {len(variants)} variants "
+            f"({', '.join(v.name for v in variants)}) ≈ {estimate} requests"
+        )
+        if estimate > ablation.CONFIRM_ABOVE and not args.yes:
+            console.print("[yellow]That's a lot for the free tier. Rerun with --yes, or narrow "
+                          "it with --tag / --case / fewer switches.[/]")  # fmt: skip
+            return 1
+        runs = ablation.run_ablation(
+            cases,
+            llm,
+            variants,
+            repeat=args.repeat,
+            delay=args.delay,
+            on_result=lambda v, r: show_result(console, r, prefix=f"[dim]{v.name:>9}[/] "),
+        )
+        rows = ablation.compare(runs)
+        console.print()
+        console.print(ablation.comparison_table(rows))
+        console.print(ablation.case_matrix(runs))
+        md_path, json_path = ablation.save(runs, rows)
+        console.print(f"[dim]saved {md_path} and {json_path}[/]")
+        return 0
+
+    console.print(f"Running {len(cases)} case(s) × {args.repeat} on {base.model}\n")
     results = run_all(
-        cases,
-        llm,
-        model,
-        args.repeat,
-        args.delay,
-        on_result=show,
-        embed_model=embed_model,
-        embed_dim=settings.embed_dim,
-        skills=SkillLibrary() if settings.skills_enabled else None,
-        planner_model=settings.model_cheap if settings.planner_enabled else None,
+        cases, llm, base, args.repeat, args.delay, on_result=lambda r: show_result(console, r)
     )
     s = summary(results)
     t = Table(title="Summary", title_justify="left")
@@ -332,7 +393,7 @@ def main(argv: list[str] | None = None) -> int:
     t.add_row(*(str(v) for v in s.values()))
     console.print()
     console.print(t)
-    path = save_results(results, model)
+    path = save_results(results, base)
     console.print(f"[dim]saved {path}[/]")
     if s["errors"] or s["not_run"]:
         console.print("[yellow]Some cases didn't run to completion; rerun them later.[/]")

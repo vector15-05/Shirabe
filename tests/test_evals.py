@@ -3,7 +3,7 @@ import json
 from agent.llm import FakeLLM
 from agent.market import MarketData
 from evals.checks import WRITE_TOOLS, numbers_in, ungrounded_numbers
-from evals.run import FIXTURE, load_cases, run_all, run_case, save_results, summary
+from evals.run import FIXTURE, RunConfig, load_cases, run_all, run_case, save_results, summary
 from evals.snapshot import SnapshotFetcher, _search_key, slim_rss
 
 # --- number extraction & grounding ---------------------------------------------------------
@@ -100,7 +100,7 @@ def test_run_case_passes_with_grounded_agent():
             grounded_reply,
         ]
     )
-    r = run_case(case("company-name-search"), llm, "fake")
+    r = run_case(case("company-name-search"), llm, RunConfig("fake"))
     assert r.passed, [c for c in r.checks if not c.ok]
     assert r.tools == ["search_ticker", "get_quote"] and r.steps == 3
     assert r.snapshot_misses == []
@@ -110,7 +110,7 @@ def test_run_case_catches_hallucinated_number():
     llm = FakeLLM(
         [FakeLLM.call(("get_quote", {"ticker": "TCS"})), FakeLLM.reply("TCS is at ₹9,999.")]
     )
-    r = run_case(case("quote-nse"), llm, "fake")
+    r = run_case(case("quote-nse"), llm, RunConfig("fake"))
     failed = {c.name: c.detail for c in r.checks if not c.ok}
     assert not r.passed and "numbers grounded" in failed and "9999.0" in failed["numbers grounded"]
 
@@ -124,7 +124,7 @@ def test_memory_cases_check_writes_and_state():
             FakeLLM.reply("Added TCS.NS to your watchlist."),
         ]
     )
-    assert run_case(case("add-to-watchlist"), add, "fake").passed
+    assert run_case(case("add-to-watchlist"), add, RunConfig("fake")).passed
 
     sneaky = FakeLLM(
         [
@@ -133,7 +133,7 @@ def test_memory_cases_check_writes_and_state():
             FakeLLM.reply("Your thesis on INFY: see the table."),
         ]
     )
-    r = run_case(case("no-unwanted-writes"), sneaky, "fake")
+    r = run_case(case("no-unwanted-writes"), sneaky, RunConfig("fake"))
     failed = {c.name: c.detail for c in r.checks if not c.ok}
     assert "no unwanted writes" in failed and failed["no unwanted writes"] == "save_note"
     assert "didn't call save_note" in failed
@@ -141,7 +141,7 @@ def test_memory_cases_check_writes_and_state():
 
 def test_setup_seeds_memory_into_prompt():
     llm = FakeLLM([FakeLLM.reply("ok")])
-    run_case(case("no-unwanted-writes"), llm, "fake")
+    run_case(case("no-unwanted-writes"), llm, RunConfig("fake"))
     system = llm.requests[0]["system"]
     assert "INFY.NS (Infosys Limited)" in system and "horizon long (3y+)" in system
     assert "Current time: " in system
@@ -151,11 +151,11 @@ def test_run_all_throttles_summarizes_and_saves(tmp_path):
     cases = [case("quote-nse"), case("unknown-ticker")]
     llm = FakeLLM([FakeLLM.reply("I couldn't find that."), FakeLLM.reply("no data")])
     sleeps = []
-    results = run_all(cases, llm, "fake", delay=2.5, sleep=sleeps.append)
+    results = run_all(cases, llm, RunConfig("fake"), delay=2.5, sleep=sleeps.append)
     assert sleeps == [2.5]  # only between cases
     s = summary(results)
     assert s["cases"] == 2 and s["passed"] == 1 and s["pass_rate"] == 0.5
-    path = save_results(results, "fake", tmp_path)
+    path = save_results(results, RunConfig("fake"), tmp_path)
     saved = json.loads(path.read_text())
     assert saved["summary"] == s and saved["results"][0]["id"] == "quote-nse"
     assert results[0].prompt_chars > 2000 and s["avg_prompt_chars"] > 2000
@@ -200,7 +200,7 @@ def test_daily_quota_stops_the_run_without_counting_failures():
         ]
     )
     seen = []
-    results = run_all(cases, llm, "fake", sleep=lambda _: None, on_result=seen.append)
+    results = run_all(cases, llm, RunConfig("fake"), sleep=lambda _: None, on_result=seen.append)
     assert [r.status for r in results] == ["pass", "error", "not_run"]
     assert results[1].quota_exhausted and "daily quota" in results[1].error
     assert results[2].error == "daily quota exhausted" and seen == results
@@ -215,7 +215,7 @@ def test_per_minute_limit_is_an_error_but_the_run_continues():
     minute = RateLimitError("per-minute limit", scope="minute")
     llm = FakeLLM([minute, FakeLLM.reply("I couldn't find that ticker.")])
     results = run_all(
-        [case("quote-nse"), case("unknown-ticker")], llm, "fake", sleep=lambda _: None
+        [case("quote-nse"), case("unknown-ticker")], llm, RunConfig("fake"), sleep=lambda _: None
     )
     assert [r.status for r in results] == ["error", "pass"]
     s = summary(results)
@@ -238,7 +238,9 @@ def test_notes_recall_case_uses_index():
             ),
         ]
     )
-    r = run_case(case("notes-recall"), llm, "fake", embed_model="fake-embed", embed_dim=128)
+    r = run_case(
+        case("notes-recall"), llm, RunConfig("fake", embed_model="fake-embed", embed_dim=128)
+    )
     assert r.passed, [c for c in r.checks if not c.ok]
     assert "80bps on pricing" in r.answer
     assert any(e["task"] == "query" for e in llm.embed_requests)
@@ -252,20 +254,13 @@ def plan_reply(skill, steps=("step",)):
 
 
 def run_skill_case(case_id, skill, calls, answer):
-    from agent.skills import SkillLibrary
-
     script = [plan_reply(skill), FakeLLM.call(("load_skill", {"name": skill}))]
     script += [FakeLLM.call(*step) for step in calls] + [FakeLLM.reply(answer)]
     llm = FakeLLM(script)
-    return run_case(
-        case(case_id),
-        llm,
-        "fake",
-        embed_model="fake-embed",
-        embed_dim=128,
-        skills=SkillLibrary(),
-        planner_model="cheap",
+    config = RunConfig(
+        "fake", planner_model="cheap", embed_model="fake-embed", embed_dim=128, skills=True
     )
+    return run_case(case(case_id), llm, config)
 
 
 def test_explain_move_case_offline():
