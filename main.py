@@ -45,7 +45,7 @@ def main() -> int:
     renderer = Renderer()
     trace = TraceWriter(settings.traces_dir)
     agent = Agent(
-        llm=GeminiClient(settings.gemini_api_key),
+        llm=GeminiClient(settings.gemini_api_key, max_rpm=settings.llm_max_rpm),
         registry=registry,
         model=settings.model_main,
         system_prompt=lambda: build_system_prompt(

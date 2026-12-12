@@ -71,6 +71,30 @@ class LLMError(Exception):
     """The LLM call failed after retries, or the response was unusable."""
 
 
+class RateLimitError(LLMError):
+    """A 429 that retries couldn't get past.
+
+    scope: "day" (daily quota used up: retrying today is pointless), "minute"
+    (per-minute limit), or None (unknown). retry_after: server-suggested seconds.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        scope: str | None = None,
+        retry_after: float | None = None,
+        limit: str | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.scope = scope
+        self.retry_after = retry_after
+        self.limit = limit
+
+    @property
+    def quota_exhausted(self) -> bool:
+        return self.scope == "day"
+
+
 class LLMClient(Protocol):
     def generate(
         self,
@@ -171,6 +195,48 @@ def from_gemini_response(resp, model: str) -> LLMResponse:
     return LLMResponse(text=text, tool_calls=calls, usage=usage, message=message)
 
 
+@dataclass
+class QuotaInfo:
+    scope: str | None  # "day" | "minute" | None
+    limit: str | None  # e.g. "20"
+    model: str | None
+    retry_after: float | None
+
+
+def quota_info(details: Any) -> QuotaInfo:
+    """Read which quota a Gemini 429 hit, from its QuotaFailure and RetryInfo details."""
+    scope = limit = model = None
+    try:
+        for d in details["error"]["details"]:
+            for v in d.get("violations", []) or []:
+                quota_id = str(v.get("quotaId", ""))
+                if "PerDay" in quota_id:
+                    scope = "day"
+                elif "PerMinute" in quota_id and scope != "day":
+                    scope = "minute"
+                limit = str(v["quotaValue"]) if v.get("quotaValue") is not None else limit
+                model = (v.get("quotaDimensions") or {}).get("model", model)
+    except (KeyError, TypeError, AttributeError):
+        pass
+    return QuotaInfo(scope, limit, model, retry_delay(details))
+
+
+def describe_rate_limit(q: QuotaInfo) -> str:
+    what = f" for {q.model}" if q.model else ""
+    cap = f" (limit {q.limit})" if q.limit else ""
+    if q.scope == "day":
+        return (
+            f"Gemini daily request quota used up{what}{cap}. It resets at midnight Pacific "
+            "time (13:30 IST); try another model with --model or wait."
+        )
+    wait = f"; retry in ~{q.retry_after:.0f}s" if q.retry_after else ""
+    if q.scope == "minute":
+        return (
+            f"Gemini per-minute request limit hit{what}{cap}{wait}. Set LLM_MAX_RPM to pace calls."
+        )
+    return f"Gemini rate limit (429){what}{wait}; wait a bit and retry"
+
+
 def retry_delay(details: Any) -> float | None:
     """Server-suggested delay from a Gemini RetryInfo error detail, in seconds."""
     try:
@@ -192,6 +258,8 @@ class GeminiClient:
         temperature: float = 0.2,
         sleep: Callable[[float], None] = time.sleep,
         client: Any = None,
+        max_rpm: int | None = None,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         if client is None:
             from google import genai
@@ -201,6 +269,17 @@ class GeminiClient:
         self.max_retries = max_retries
         self.temperature = temperature
         self._sleep = sleep
+        self._clock = clock
+        # client-side pacing: at most max_rpm requests per minute (None = no pacing)
+        self.min_interval = 60.0 / max_rpm if max_rpm else 0.0
+        self._last_call: float | None = None
+
+    def _pace(self) -> None:
+        if self.min_interval and self._last_call is not None:
+            wait = self._last_call + self.min_interval - self._clock()
+            if wait > 0:
+                self._sleep(wait)
+        self._last_call = self._clock()
 
     def generate(self, model, system, messages, tools=None, tool_mode="auto") -> LLMResponse:
         from google.genai import types
@@ -230,19 +309,30 @@ class GeminiClient:
 
         attempt = 0
         while True:
+            self._pace()
             try:
                 return self._client.models.generate_content(
                     model=model, contents=contents, config=config
                 )
             except errors.APIError as e:
                 code = e.code or 0
+                if code == 429:
+                    q = quota_info(e.details)
+                    give_up = (
+                        q.scope == "day"  # retrying today can't help
+                        or attempt >= self.max_retries
+                        or (q.retry_after is not None and q.retry_after > MAX_RETRY_DELAY_S)
+                    )
+                    if give_up:
+                        raise RateLimitError(
+                            describe_rate_limit(q), q.scope, q.retry_after, q.limit
+                        ) from e
+                    self._sleep(q.retry_after if q.retry_after is not None else 2.0 * 2**attempt)
+                    attempt += 1
+                    continue
                 if code not in RETRYABLE_CODES or attempt >= self.max_retries:
                     raise LLMError(_describe(e)) from e
-                delay = retry_delay(e.details)
-                if delay is not None and delay > MAX_RETRY_DELAY_S:
-                    # a long server-suggested wait usually means the daily quota is used up
-                    raise LLMError(_describe(e)) from e
-                self._sleep(delay if delay is not None else 2.0 * 2**attempt)
+                self._sleep(2.0 * 2**attempt)
                 attempt += 1
             except Exception as e:  # network-level failure
                 if attempt >= self.max_retries:
@@ -252,8 +342,6 @@ class GeminiClient:
 
 
 def _describe(e) -> str:
-    if e.code == 429:
-        return "Gemini rate limit or quota exhausted (429); wait a bit or check /usage"
     if e.code in (401, 403):
         return f"Gemini rejected the API key ({e.code}); check GEMINI_API_KEY"
     if e.code == 404:

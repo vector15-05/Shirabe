@@ -57,6 +57,8 @@ class AnswerReady:
 @dataclass
 class Error:
     message: str
+    rate_limited: bool = False
+    quota_exhausted: bool = False  # daily quota used up: retrying today won't help
 
 
 Event = TurnStarted | LLMCalled | ToolStarted | ToolFinished | StepCapHit | AnswerReady | Error

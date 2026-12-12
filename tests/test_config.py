@@ -59,3 +59,13 @@ def test_os_env_overrides_file(tmp_path, monkeypatch):
     monkeypatch.setenv("MAX_STEPS", "5")
     s = load_settings(write_env(tmp_path, "MAX_STEPS=3\n"))
     assert s.max_steps == 5
+
+
+def test_llm_max_rpm(tmp_path):
+    assert load_settings(write_env(tmp_path, ""), use_os_env=False).llm_max_rpm is None
+    assert (
+        load_settings(write_env(tmp_path, "LLM_MAX_RPM=0\n"), use_os_env=False).llm_max_rpm is None
+    )
+    assert (
+        load_settings(write_env(tmp_path, "LLM_MAX_RPM=10\n"), use_os_env=False).llm_max_rpm == 10
+    )

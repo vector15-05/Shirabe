@@ -195,3 +195,15 @@ def test_system_prompt_includes_rules_time_market():
 def test_usage_total_tokens():
     assert Usage("m", 1, 2, 3).total_tokens == 6
     assert Message("user").tool_calls == []
+
+
+def test_rate_limit_error_flags_on_event():
+    from agent.llm import RateLimitError
+
+    agent, _, events = make([RateLimitError("daily", scope="day")])
+    assert agent.run_turn("q") is None
+    err = of(events, ev.Error)[0]
+    assert err.rate_limited and err.quota_exhausted
+    agent2, _, events2 = make([LLMError("boom")])
+    agent2.run_turn("q")
+    assert not of(events2, ev.Error)[0].rate_limited

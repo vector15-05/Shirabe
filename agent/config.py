@@ -36,6 +36,7 @@ class Settings:
     skills_enabled: bool
     fred_api_key: str | None
     data_dir: Path
+    llm_max_rpm: int | None = None
 
     @property
     def db_path(self) -> Path:
@@ -119,4 +120,5 @@ def load_settings(env_file: Path | str | None = None, use_os_env: bool = True) -
         skills_enabled=_bool(env, "SKILLS_ENABLED", True),
         fred_api_key=(env.get("FRED_API_KEY") or "").strip() or None,
         data_dir=data_dir,
+        llm_max_rpm=_int(env, "LLM_MAX_RPM", 0, minimum=0) or None,
     )

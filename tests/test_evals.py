@@ -172,3 +172,39 @@ def test_load_cases_filters_and_case_schema():
 
 def test_unknown_case_filter():
     assert load_cases(case_id="nope") == [] and load_cases(tag="nope") == []
+
+
+# --- rate limits ------------------------------------------------------------------------------
+
+
+def test_daily_quota_stops_the_run_without_counting_failures():
+    from agent.llm import RateLimitError
+
+    cases = [case("unknown-ticker"), case("quote-nse"), case("add-to-watchlist")]
+    llm = FakeLLM(
+        [
+            FakeLLM.reply("I couldn't find XYZQ."),  # case 1 answers
+            RateLimitError("daily quota used up", scope="day"),  # case 2 hits the quota
+        ]
+    )
+    seen = []
+    results = run_all(cases, llm, "fake", sleep=lambda _: None, on_result=seen.append)
+    assert [r.status for r in results] == ["pass", "error", "not_run"]
+    assert results[1].quota_exhausted and "daily quota" in results[1].error
+    assert results[2].error == "daily quota exhausted" and seen == results
+    s = summary(results)
+    assert (s["passed"], s["failed"], s["errors"], s["not_run"]) == (1, 0, 1, 1)
+    assert s["pass_rate"] == 1.0  # errors and skipped cases don't count against the agent
+
+
+def test_per_minute_limit_is_an_error_but_the_run_continues():
+    from agent.llm import RateLimitError
+
+    minute = RateLimitError("per-minute limit", scope="minute")
+    llm = FakeLLM([minute, FakeLLM.reply("I couldn't find that ticker.")])
+    results = run_all(
+        [case("quote-nse"), case("unknown-ticker")], llm, "fake", sleep=lambda _: None
+    )
+    assert [r.status for r in results] == ["error", "pass"]
+    s = summary(results)
+    assert s["pass_rate"] == 1.0 and s["errors"] == 1 and s["avg_steps"] == 1

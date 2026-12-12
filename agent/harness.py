@@ -28,7 +28,7 @@ from agent.events import (
     ToolStarted,
     TurnStarted,
 )
-from agent.llm import LLMClient, LLMError, Message, ToolResult, Usage
+from agent.llm import LLMClient, LLMError, Message, RateLimitError, ToolResult, Usage
 from agent.tools import Registry
 
 log = logging.getLogger("shirabe.harness")
@@ -105,7 +105,8 @@ class Agent:
         try:
             answer, steps = self._loop(system, tools, messages, turn_usage)
         except LLMError as e:
-            self.emit(Error(str(e)))
+            limited = isinstance(e, RateLimitError)
+            self.emit(Error(str(e), limited, limited and e.quota_exhausted))
             return None
 
         self.history += [Message("user", text=user_text), Message("assistant", text=answer)]

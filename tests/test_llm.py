@@ -7,9 +7,12 @@ from agent.llm import (
     GeminiClient,
     LLMError,
     Message,
+    QuotaInfo,
+    RateLimitError,
     ToolCall,
     ToolResult,
     from_gemini_response,
+    quota_info,
     retry_delay,
     to_gemini_contents,
     to_gemini_tools,
@@ -112,10 +115,25 @@ def test_empty_response_raises():
 # --- retries -------------------------------------------------------------------------------
 
 
-def api_error(code, delay=None):
+def api_error(code, delay=None, quota_id=None, limit="20", model="gemini-x-flash"):
     details = []
+    if quota_id:
+        details.append(
+            {
+                "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                "violations": [
+                    {
+                        "quotaMetric": "generativelanguage.googleapis.com/"
+                        "generate_content_free_tier_requests",
+                        "quotaId": quota_id,
+                        "quotaDimensions": {"location": "global", "model": model},
+                        "quotaValue": limit,
+                    }
+                ],
+            }
+        )
     if delay:
-        details = [{"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": delay}]
+        details.append({"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": delay})
     cls = errors.ClientError if code < 500 else errors.ServerError
     return cls(code, {"error": {"code": code, "message": "m", "status": "S", "details": details}})
 
@@ -154,11 +172,63 @@ def test_gives_up_after_max_retries():
     assert len(sleeps) == 3
 
 
-def test_long_retry_delay_means_quota_exhausted():
+def test_daily_quota_fails_fast_with_clear_message():
+    err = api_error(429, "14s", quota_id="GenerateRequestsPerDayPerProjectPerModel-FreeTier")
+    client, _, sleeps = client_with([err])
+    with pytest.raises(RateLimitError) as info:
+        client.generate("m", "s", [Message("user", text="q")])
+    e = info.value
+    assert e.quota_exhausted and e.scope == "day" and e.limit == "20"
+    assert "daily request quota used up for gemini-x-flash (limit 20)" in str(e)
+    assert "13:30 IST" in str(e)
+    assert sleeps == []  # no point retrying today
+
+
+def test_per_minute_limit_retried_then_reported():
+    err = api_error(429, "7s", quota_id="GenerateRequestsPerMinutePerProjectPerModel-FreeTier")
+    ok = gemini_resp([types.Part(text="ok")])
+    client, _, sleeps = client_with([err, ok])
+    assert client.generate("m", "s", [Message("user", text="q")]).text == "ok"
+    assert sleeps == [7.0]
+    client, _, _ = client_with([err] * 4)
+    with pytest.raises(RateLimitError) as info:
+        client.generate("m", "s", [Message("user", text="q")])
+    assert info.value.scope == "minute" and not info.value.quota_exhausted
+    assert "per-minute request limit hit" in str(info.value) and "LLM_MAX_RPM" in str(info.value)
+
+
+def test_long_retry_delay_gives_up():
     client, _, sleeps = client_with([api_error(429, "3600s")])
-    with pytest.raises(LLMError, match="quota exhausted"):
+    with pytest.raises(RateLimitError, match="retry in ~3600s"):
         client.generate("m", "s", [Message("user", text="q")])
     assert sleeps == []
+
+
+def test_quota_info_parsing():
+    details = api_error(429, "2s", quota_id="GenerateRequestsPerMinutePerProjectPerModel").details
+    q = quota_info(details)
+    assert (q.scope, q.limit, q.model, q.retry_after) == ("minute", "20", "gemini-x-flash", 2.0)
+    assert quota_info(None) == QuotaInfo(None, None, None, None)
+
+
+def test_client_side_pacing():
+    t = [100.0]
+    sleeps = []
+
+    def sleep(x):
+        sleeps.append(x)
+        t[0] += x
+
+    ok = gemini_resp([types.Part(text="ok")])
+    fake = type("C", (), {})()
+    fake.models = FakeModels([ok, ok, ok])
+    client = GeminiClient("k", client=fake, sleep=sleep, max_rpm=10, clock=lambda: t[0])
+    client.generate("m", "s", [Message("user", text="q")])  # first call: no wait
+    t[0] += 2.0
+    client.generate("m", "s", [Message("user", text="q")])  # 2s later: wait 4s more
+    t[0] += 30.0
+    client.generate("m", "s", [Message("user", text="q")])  # long gap: no wait
+    assert sleeps == [4.0]
 
 
 @pytest.mark.parametrize("code, msg", [(400, "400"), (403, "API key"), (404, "model not found")])

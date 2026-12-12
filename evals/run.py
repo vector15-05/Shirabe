@@ -40,8 +40,11 @@ RESULTS_DIR = EVALS_DIR / "results"
 
 @dataclass
 class CaseResult:
+    """status: "pass", "fail" (the agent got it wrong), "error" (the LLM call failed,
+    e.g. rate limit: says nothing about the agent) or "not_run" (run stopped early)."""
+
     id: str
-    passed: bool
+    status: str
     checks: list[CheckResult]
     answer: str | None
     steps: int | None
@@ -50,6 +53,16 @@ class CaseResult:
     tools: list[str]
     seconds: float
     snapshot_misses: list[str] = field(default_factory=list)
+    error: str | None = None
+    quota_exhausted: bool = False
+
+    @property
+    def passed(self) -> bool:
+        return self.status == "pass"
+
+
+def not_run(case_id: str, reason: str) -> CaseResult:
+    return CaseResult(case_id, "not_run", [], None, None, 0, 0, [], 0.0, error=reason)
 
 
 def load_cases(path: Path = CASES_FILE, tag: str | None = None, case_id: str | None = None):
@@ -113,10 +126,13 @@ def run_case(
     checks = run_checks(case.get("expect", {}), case["input"], events, answer, memory)
     usage = agent.session_usage.values()
     done = next((e for e in events if type(e).__name__ == "AnswerReady"), None)
+    err = next((e for e in events if type(e).__name__ == "Error"), None)
     memory.close()
+    checks_ok = all(c.ok for c in checks)
+    status = "error" if err is not None else ("pass" if checks_ok else "fail")
     return CaseResult(
         id=case["id"],
-        passed=all(c.ok for c in checks),
+        status=status,
         checks=checks,
         answer=answer,
         steps=done.steps if done else None,
@@ -125,6 +141,8 @@ def run_case(
         tools=[e.name for e in events if type(e).__name__ == "ToolFinished"],
         seconds=round(seconds, 2),
         snapshot_misses=snap.misses,
+        error=err.message if err else None,
+        quota_exhausted=bool(err and err.quota_exhausted),
     )
 
 
@@ -138,29 +156,44 @@ def run_all(
     on_result: Callable[[CaseResult], None] | None = None,
     sleep: Callable[[float], None] = time.sleep,
 ) -> list[CaseResult]:
-    results = []
-    first = True
-    for _ in range(repeat):
-        for case in cases:
-            if not first:
-                sleep(delay)  # stay under the free tier's requests-per-minute limit
-            first = False
-            r = run_case(case, llm, model, fixture)
-            results.append(r)
-            if on_result:
-                on_result(r)
+    results: list[CaseResult] = []
+    queue = [c for _ in range(repeat) for c in cases]
+    for i, case in enumerate(queue):
+        if i:
+            sleep(delay)  # spread requests out for the free tier's per-minute limit
+        r = run_case(case, llm, model, fixture)
+        results.append(r)
+        if on_result:
+            on_result(r)
+        if r.quota_exhausted:
+            # every later case would fail the same way; don't burn time or report them as fails
+            for rest in queue[i + 1 :]:
+                skipped = not_run(rest["id"], "daily quota exhausted")
+                results.append(skipped)
+                if on_result:
+                    on_result(skipped)
+            break
     return results
 
 
 def summary(results: list[CaseResult]) -> dict:
-    n = len(results)
+    """pass_rate counts only cases the model actually answered or got wrong (pass+fail);
+    errors and cases not run say nothing about the agent."""
+    count = {k: sum(r.status == k for r in results) for k in ("pass", "fail", "error", "not_run")}
+    judged = count["pass"] + count["fail"]
+    answered = [r for r in results if r.steps is not None]
     return {
-        "cases": n,
-        "passed": sum(r.passed for r in results),
-        "pass_rate": round(sum(r.passed for r in results) / n, 3) if n else None,
+        "cases": len(results),
+        "passed": count["pass"],
+        "failed": count["fail"],
+        "errors": count["error"],
+        "not_run": count["not_run"],
+        "pass_rate": round(count["pass"] / judged, 3) if judged else None,
         "tokens": sum(r.tokens for r in results),
         "llm_calls": sum(r.llm_calls for r in results),
-        "avg_steps": round(sum(r.steps or 0 for r in results) / n, 2) if n else None,
+        "avg_steps": (
+            round(sum(r.steps for r in answered) / len(answered), 2) if answered else None
+        ),
     }
 
 
@@ -208,16 +241,30 @@ def main(argv: list[str] | None = None) -> int:
     console = Console()
     console.print(f"Running {len(cases)} case(s) × {args.repeat} on {model}\n")
 
+    marks = {
+        "pass": "[green]PASS [/]",
+        "fail": "[red]FAIL [/]",
+        "error": "[yellow]ERROR[/]",
+        "not_run": "[dim]SKIP [/]",
+    }
+
     def show(r: CaseResult) -> None:
-        mark = "[green]PASS[/]" if r.passed else "[red]FAIL[/]"
-        console.print(f"{mark} {r.id}  [dim]{r.steps} steps · {r.tokens} tokens · {r.seconds}s[/]")
+        if r.status == "not_run":
+            console.print(f"{marks['not_run']} {r.id}  [dim]{r.error}[/]")
+            return
+        console.print(
+            f"{marks[r.status]} {r.id}  [dim]{r.steps} steps · {r.tokens} tokens · {r.seconds}s[/]"
+        )
+        if r.status == "error":
+            console.print(f"     [yellow]{r.error}[/]")
+            return
         for c in r.checks:
             if not c.ok:
                 console.print(f"     [red]✗[/] {c.name} [dim]{c.detail}[/]")
         if r.snapshot_misses:
             console.print(f"     [yellow]snapshot misses:[/] {r.snapshot_misses[:3]}")
 
-    llm = GeminiClient(settings.gemini_api_key)
+    llm = GeminiClient(settings.gemini_api_key, max_rpm=settings.llm_max_rpm)
     results = run_all(cases, llm, model, args.repeat, args.delay, on_result=show)
     s = summary(results)
     t = Table(title="Summary", title_justify="left")
@@ -228,7 +275,10 @@ def main(argv: list[str] | None = None) -> int:
     console.print(t)
     path = save_results(results, model)
     console.print(f"[dim]saved {path}[/]")
-    return 0 if s["passed"] == s["cases"] else 2
+    if s["errors"] or s["not_run"]:
+        console.print("[yellow]Some cases didn't run to completion; rerun them later.[/]")
+        return 3
+    return 0 if s["failed"] == 0 else 2
 
 
 if __name__ == "__main__":
