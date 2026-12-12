@@ -56,6 +56,7 @@ def build_system_prompt(
     default_market: str,
     prefs: dict[str, str] | None = None,
     watchlist: list[dict] | None = None,
+    skills_index: str | None = None,
 ) -> str:
     market = "India (NSE)" if default_market == "IN" else "US"
     parts = [
@@ -67,4 +68,6 @@ def build_system_prompt(
         parts.append(profile_section(prefs))
     if watchlist is not None:
         parts.append(watchlist_section(watchlist))
+    if skills_index:
+        parts.append(skills_index)
     return "\n\n".join(parts)

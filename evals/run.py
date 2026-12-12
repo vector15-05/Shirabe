@@ -29,6 +29,7 @@ from agent.market import IST, MarketData
 from agent.memory import Memory
 from agent.memory_tools import register_memory_tools
 from agent.rag import NotesIndex
+from agent.skills import SkillLibrary, register_skill_tool
 from agent.tools import build_registry
 from evals.checks import CheckResult, run_checks
 from evals.snapshot import SnapshotFetcher
@@ -84,6 +85,7 @@ def run_case(
     rules: str | None = None,
     embed_model: str | None = None,
     embed_dim: int = 768,
+    skills: SkillLibrary | None = None,
 ) -> CaseResult:
     snap = SnapshotFetcher(fixture)
     frozen = snap.recorded_at.astimezone(IST)
@@ -96,6 +98,8 @@ def run_case(
     reg = build_registry(md)
     index = NotesIndex(memory, llm, embed_model, embed_dim) if embed_model else None
     register_memory_tools(reg, md, memory, index)
+    if skills is not None:
+        register_skill_tool(reg, skills)
 
     setup = case.get("setup", {})
     for key, value in setup.get("prefs", {}).items():
@@ -118,7 +122,12 @@ def run_case(
         reg,
         model=model,
         system_prompt=lambda: build_system_prompt(
-            rules, frozen, md.default_market, memory.prefs(), memory.watchlist()
+            rules,
+            frozen,
+            md.default_market,
+            memory.prefs(),
+            memory.watchlist(),
+            skills.index_text() if skills else None,
         ),
         max_steps=max_steps,
         listeners=[events.append],
@@ -161,13 +170,16 @@ def run_all(
     sleep: Callable[[float], None] = time.sleep,
     embed_model: str | None = None,
     embed_dim: int = 768,
+    skills: SkillLibrary | None = None,
 ) -> list[CaseResult]:
     results: list[CaseResult] = []
     queue = [c for _ in range(repeat) for c in cases]
     for i, case in enumerate(queue):
         if i:
             sleep(delay)  # spread requests out for the free tier's per-minute limit
-        r = run_case(case, llm, model, fixture, embed_model=embed_model, embed_dim=embed_dim)
+        r = run_case(
+            case, llm, model, fixture, embed_model=embed_model, embed_dim=embed_dim, skills=skills
+        )
         results.append(r)
         if on_result:
             on_result(r)
@@ -281,6 +293,7 @@ def main(argv: list[str] | None = None) -> int:
         on_result=show,
         embed_model=embed_model,
         embed_dim=settings.embed_dim,
+        skills=SkillLibrary() if settings.skills_enabled else None,
     )
     s = summary(results)
     t = Table(title="Summary", title_justify="left")

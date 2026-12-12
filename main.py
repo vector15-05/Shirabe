@@ -14,6 +14,7 @@ from agent.market import IST, MarketData
 from agent.memory import Memory
 from agent.memory_tools import register_memory_tools
 from agent.rag import NotesIndex
+from agent.skills import SkillLibrary, register_skill_tool
 from agent.tools import build_registry
 from agent.trace import TraceWriter
 from ui.cli import run_cli
@@ -48,6 +49,9 @@ def main() -> int:
     )
     registry = build_registry(market)
     register_memory_tools(registry, market, memory, index)
+    skills = SkillLibrary() if settings.skills_enabled else None
+    if skills:
+        register_skill_tool(registry, skills)
     rules = load_prompt("rules.md")
     renderer = Renderer()
     trace = TraceWriter(settings.traces_dir)
@@ -61,6 +65,7 @@ def main() -> int:
             market.default_market,
             prefs=memory.prefs(),
             watchlist=memory.watchlist(),
+            skills_index=skills.index_text() if skills else None,
         ),
         max_steps=settings.max_steps,
         tool_result_max_chars=settings.tool_result_max_chars,

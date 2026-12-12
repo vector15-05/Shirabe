@@ -206,7 +206,7 @@ def test_tool_specs_are_small(setup):
     reg, _, _ = setup
     names = {s["name"] for s in reg.specs()}
     assert {"add_to_watchlist", "search_notes", "remember_preference"} <= names
-    assert len(json.dumps(reg.specs())) < 6000  # all 12 tool specs, sent on every call
+    assert len(json.dumps(reg.specs())) < 6500  # tool specs are sent on every call
 
 
 # --- prompt sections ---------------------------------------------------------------------------

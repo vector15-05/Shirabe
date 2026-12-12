@@ -283,8 +283,8 @@ def build_registry(md: MarketData) -> Registry:
     reg.register(
         Tool(
             "search_ticker",
-            "Find stock/ETF/index symbols on NSE, BSE and US exchanges by company or index "
-            "name. Use it whenever the user gives a name instead of a symbol.",
+            "Find NSE/BSE/US symbols (stocks, ETFs, indices) by company or index name. "
+            "Use when the user gives a name, not a symbol.",
             SearchArgs,
             search_ticker,
         )
@@ -309,8 +309,8 @@ def build_registry(md: MarketData) -> Registry:
     reg.register(
         Tool(
             "price_stats",
-            "Returns (1d to 5y), volatility, drawdowns, 50/200-day moving averages, and "
-            "performance vs market and sector benchmarks for one stock or index.",
+            "One stock/index: returns 1d-5y, volatility, drawdowns, 50/200-day averages, "
+            "and returns vs market and sector benchmarks.",
             TickerArgs,
             price_stats,
         )
